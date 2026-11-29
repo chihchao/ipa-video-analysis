@@ -108,6 +108,8 @@ python scripts/pipeline.py \
   --format all
 ```
 
+逐字稿錯字較多時，可加上 `--whisper-model medium`（或 `large-v3`）改用較大的語音辨識模型，正確率較高但速度較慢。
+
 批次執行完成後，除了各支影片專屬的 Word 報告外，系統會自動在輸出目錄生成跨影片彙整總表：
 * `output/IPA_Batch_Summary.xlsx`
 * `output/IPA_Batch_Summary.csv`
@@ -133,6 +135,8 @@ python scripts/pipeline.py \
 * 在 Word／Excel 以黃底標示，並在理由欄附上「⚠ 需人工覆核」說明；
 * 列入 CSV 的 `Needs_Review` 欄與「判定困難／備忘」；
 * 顯示在終端機抽驗報告的最後。
+
+系統無法給出合理類別時，編碼值會寫成 `待人工判定`（例如畫面有人物時的性別、年齡、服裝，或無法區分 2D／3D 的動畫角色），匯入統計軟體前需補填。`影片長度` 以純數字（秒）輸出，方便直接分析。
 
 執行時終端機會顯示類似以下的報告：
 
