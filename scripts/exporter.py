@@ -28,6 +28,17 @@ def set_cell_margins(cell, top=100, bottom=100, left=140, right=140):
     tcPr.append(tcMar)
 
 
+REVIEW_FILL_HEX = "FFF2CC"
+
+
+def reason_with_review(row_item):
+    """Appends the manual-review note (if any) to the reason text."""
+    reason = row_item.get("reason", "")
+    if row_item.get("review"):
+        reason += f"\n⚠ 需人工覆核：{row_item.get('review_note', '')}"
+    return reason
+
+
 def export_word(coded_data, audio_info, out_path):
     """Generates an academic-grade formatted Word report (.docx)."""
     doc = docx.Document()
@@ -57,6 +68,15 @@ def export_word(coded_data, audio_info, out_path):
     r_sub = p_sub.add_run(f"來源：{source}（{platform}）　片長：{duration} 秒　發布年份：{year}")
     r_sub.font.size = Pt(10.5)
     r_sub.font.color.rgb = RGBColor(89, 89, 89)
+
+    review_items = coded_data.get("review_items", [])
+    p_note = doc.add_paragraph()
+    p_note.paragraph_format.space_after = Pt(8)
+    r_note = p_note.add_run(
+        "說明：本報告為規則式自動初步編碼。黃底列為系統推定或無法判定之變項"
+        f"（共 {len(review_items)} 項），請研究者觀看影片後人工覆核。")
+    r_note.font.size = Pt(9.5)
+    r_note.font.color.rgb = RGBColor(156, 87, 0)
 
     # Transcript summary if available
     segments = audio_info.get("segments", [])
@@ -123,12 +143,12 @@ def export_word(coded_data, audio_info, out_path):
         for r_idx, row_item in enumerate(rows):
             r_cells = table.rows[r_idx+1].cells
             bg = "F9FBFD" if r_idx % 2 == 1 else "FFFFFF"
-            vals = [row_item["variable"], row_item["code"], row_item["reason"]]
+            vals = [row_item["variable"], row_item["code"], reason_with_review(row_item)]
 
             for c_idx, val in enumerate(vals):
                 cell = r_cells[c_idx]
                 cell.text = str(val)
-                set_cell_background(cell, bg)
+                set_cell_background(cell, REVIEW_FILL_HEX if (row_item.get("review") and c_idx == 1) else bg)
                 set_cell_margins(cell, top=90, bottom=90)
                 p = cell.paragraphs[0]
                 for run in p.runs:
@@ -156,6 +176,7 @@ def export_excel(coded_data_list, out_path):
     header_font = Font(name="微軟正黑體", size=11, bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
     alt_fill = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
+    review_fill = PatternFill(start_color=REVIEW_FILL_HEX, end_color=REVIEW_FILL_HEX, fill_type="solid")
     center_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     left_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
     thin_border = Border(
@@ -187,8 +208,9 @@ def export_excel(coded_data_list, out_path):
         for r_idx, row_item in enumerate(block["rows"]):
             var_name = row_item["variable"]
             row_vals = [b_name, var_name]
+            review_cols = set()
 
-            for cdata in coded_data_list:
+            for v_idx, cdata in enumerate(coded_data_list):
                 # Find matching variable in this cdata
                 val = ""
                 reason = ""
@@ -197,7 +219,9 @@ def export_excel(coded_data_list, out_path):
                         for item in blk["rows"]:
                             if item["variable"] == var_name:
                                 val = item["code"]
-                                reason = item["reason"]
+                                reason = reason_with_review(item)
+                                if item.get("review"):
+                                    review_cols.add(3 + v_idx * 2)
                                 break
                 row_vals.extend([val, reason])
 
@@ -207,9 +231,11 @@ def export_excel(coded_data_list, out_path):
                 cell = ws.cell(row=cur_row, column=c_idx)
                 cell.font = Font(name="微軟正黑體", size=10)
                 cell.border = thin_border
-                if cur_row % 2 == 1:
+                if c_idx in review_cols:
+                    cell.fill = review_fill
+                elif cur_row % 2 == 1:
                     cell.fill = alt_fill
-                if c_idx in [1, 2, 3]:
+                if c_idx in [1, 2] or (c_idx >= 3 and c_idx % 2 == 1):
                     cell.alignment = center_align
                 else:
                     cell.alignment = left_align
@@ -238,7 +264,7 @@ def export_csv(coded_data_list, out_path):
         for item in blk["rows"]:
             all_vars.append(f"{blk['block']}_{item['variable']}")
 
-    headers = ["Video_ID", "Title", "Platform", "Duration_Sec", "Publish_Year", "Source"] + all_vars
+    headers = ["Video_ID", "Title", "Platform", "Duration_Sec", "Publish_Year", "Source"] + all_vars + ["Needs_Review"]
 
     with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
@@ -256,6 +282,7 @@ def export_csv(coded_data_list, out_path):
             for blk in cdata["encoded_blocks"]:
                 for item in blk["rows"]:
                     row.append(item["code"])
+            row.append("；".join(cdata.get("review_items", [])))
             writer.writerow(row)
 
     print(f"[Exporter] CSV report generated: {out_path}")

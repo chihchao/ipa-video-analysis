@@ -20,9 +20,33 @@ S2T_DICT = {
     "找一找": "找一找", "仔细": "仔細", "思考": "思考", "我们": "我們", "你们": "你們"
 }
 
+_OPENCC = None
+_OPENCC_TRIED = False
+
+
+def _get_opencc():
+    """Loads OpenCC (簡→臺灣正體，含常用詞彙轉換) if installed; otherwise returns None."""
+    global _OPENCC, _OPENCC_TRIED
+    if not _OPENCC_TRIED:
+        _OPENCC_TRIED = True
+        try:
+            from opencc import OpenCC
+            try:
+                _OPENCC = OpenCC("s2twp")
+            except Exception:
+                _OPENCC = OpenCC("s2twp.json")
+        except Exception:
+            print("[Transcriber] 未安裝 OpenCC，改用內建小字典轉正體；建議 pip install opencc-python-reimplemented")
+    return _OPENCC
+
+
 def to_traditional_chinese(text):
+    # 先修正 Whisper 常見的同音誤辨（如「失利點」→「施力點」），再整句轉為臺灣正體。
     for s, t in S2T_DICT.items():
         text = text.replace(s, t)
+    cc = _get_opencc()
+    if cc is not None:
+        text = cc.convert(text)
     return text
 
 
@@ -134,7 +158,10 @@ def analyze_pedagogical_cues(segments, full_text):
 
 if __name__ == "__main__":
     import sys
-    test_wav = sys.argv[1] if len(sys.argv) > 1 else "/tmp/v038.wav"
+    if len(sys.argv) < 2:
+        print("Usage: python transcriber.py <audio_16k.wav>")
+        sys.exit(1)
+    test_wav = sys.argv[1]
     res = transcribe_audio(test_wav)
     print("Transcript summary:")
     print("Text length:", len(res["full_text"]))

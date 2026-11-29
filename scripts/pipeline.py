@@ -16,6 +16,7 @@ import sys
 import argparse
 import csv
 import json
+import traceback
 
 # Ensure scripts dir is in sys.path
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -32,7 +33,8 @@ from exporter import export_word, export_excel, export_csv
 from validator import validate_coding, print_validation_report
 
 
-def process_single_video(url, assigned_id, schema, out_dir, formats, do_validate=True, scratch_dir=None):
+def process_single_video(url, assigned_id, schema, out_dir, formats, do_validate=True, scratch_dir=None,
+                         title_hint=None):
     print(f"\n{'='*70}")
     print(f"▶ [IPA Pipeline] 開始處理影片: {url} (ID: {assigned_id})")
     print(f"{'='*70}")
@@ -45,9 +47,11 @@ def process_single_video(url, assigned_id, schema, out_dir, formats, do_validate
     # Step 1: Probe Stream Metadata
     print("\n[Step 1/5] 探測網路串流與元數據...")
     video_info = probe_video_url(url)
+    if title_hint and not str(video_info.get("title") or "").strip():
+        video_info["title"] = title_hint
     print(f"  • 標題: {video_info.get('title')}")
     print(f"  • 平台: {video_info.get('platform')}")
-    print(f"  • 時長: {video_info.get('duration'):.1f} 秒")
+    print(f"  • 時長: {float(video_info.get('duration') or 0):.1f} 秒")
     print(f"  • 來源: {video_info.get('source_category')} ({video_info.get('uploader')})")
 
     # Step 2: Download Media & Extract Audio/Frames
@@ -65,7 +69,8 @@ def process_single_video(url, assigned_id, schema, out_dir, formats, do_validate
     print("\n[Step 4/5] 進行關鍵影格視覺與人臉特徵檢驗...")
     visual_info = analyze_visual_features(media_res["frames_dir"])
     print(f"  • 抽樣影格數: {visual_info.get('total_frames')}")
-    print(f"  • 人臉可見比例: {visual_info.get('face_ratio')*100:.1f}%")
+    print(f"  • 人臉偵測器: {visual_info.get('face_detection_method')}")
+    print(f"  • 人臉可見比例: {visual_info.get('face_ratio', 0)*100:.1f}%")
     print(f"  • 教學者形式: {visual_info.get('presenter_form')}")
     print(f"  • 身體呈現: {visual_info.get('body_presentation')}")
 
@@ -100,6 +105,10 @@ def process_single_video(url, assigned_id, schema, out_dir, formats, do_validate
         print("\n[Step 6/6] 執行自動化一致性抽驗核對 (Validation Check)...")
         val_report = validate_coding(coded_data, audio_info, visual_info)
         print_validation_report(val_report)
+        val_path = os.path.join(out_dir, f"{assigned_id}_validation.json")
+        with open(val_path, "w", encoding="utf-8") as f:
+            json.dump(val_report, f, ensure_ascii=False, indent=2)
+        out_files["validation"] = val_path
 
     return {
         "coded_data": coded_data,
@@ -118,7 +127,8 @@ def main():
     parser.add_argument("--schema", "-s", help="Path to coding schema (.docx, .md)")
     parser.add_argument("--outdir", "-o", default="IPA特徵架構分析報告", help="Output directory")
     parser.add_argument("--format", "-f", default="docx,xlsx,csv", help="Output formats: docx, xlsx, csv, all")
-    parser.add_argument("--validate", action="store_true", default=True, help="Perform automated verification check")
+    parser.add_argument("--validate", action=argparse.BooleanOptionalAction, default=True,
+                        help="Run the post-coding consistency check (default on; use --no-validate to skip)")
 
     args = parser.parse_args()
 
@@ -137,13 +147,22 @@ def main():
             rows = list(reader)
 
         print(f"Found {len(rows)} videos in CSV.")
+        failures = []
         for idx, row in enumerate(rows):
-            url = row.get("url") or row.get("URL") or row.get("網址")
-            vid = row.get("id") or row.get("ID") or row.get("編號") or f"V{idx+1:03d}"
+            url = (row.get("url") or row.get("URL") or row.get("網址") or "").strip()
+            vid = (row.get("id") or row.get("ID") or row.get("編號") or "").strip() or f"V{idx+1:03d}"
+            title_hint = (row.get("title") or row.get("Title") or row.get("標題") or "").strip()
             if not url:
+                print(f"[Batch] 第 {idx+1} 列沒有網址，略過。")
                 continue
-            res = process_single_video(url, vid, schema, args.outdir, formats, do_validate=args.validate)
-            all_coded_results.append(res["coded_data"])
+            try:
+                res = process_single_video(url, vid, schema, args.outdir, formats,
+                                           do_validate=args.validate, title_hint=title_hint)
+                all_coded_results.append(res["coded_data"])
+            except Exception as e:
+                traceback.print_exc()
+                print(f"[Batch] ✗ {vid} 處理失敗，繼續下一支：{e}")
+                failures.append((vid, url, str(e)))
 
         # Also output aggregated batch xlsx & csv
         if len(all_coded_results) > 1:
@@ -153,8 +172,14 @@ def main():
             export_csv(all_coded_results, batch_csv)
             print(f"\n[Batch] Aggregated summary saved: {batch_xlsx}, {batch_csv}")
 
+        print(f"\n[Batch] 完成 {len(all_coded_results)} 支，失敗 {len(failures)} 支。")
+        for vid, url, err in failures:
+            print(f"  ✗ {vid}  {url}  ({err})")
+        if failures:
+            sys.exit(2)
+
     elif args.input:
-        res = process_single_video(args.input, args.id, schema, args.outdir, formats, do_validate=args.validate)
+        process_single_video(args.input, args.id, schema, args.outdir, formats, do_validate=args.validate)
     else:
         print("Please provide either --input <URL> or --input-csv <path.csv>")
         sys.exit(1)

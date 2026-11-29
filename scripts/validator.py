@@ -1,143 +1,149 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-validator.py - Automated post-coding verification and quality check engine (抽驗機制).
+validator.py - Automated post-coding consistency check (抽驗機制).
+
+注意：本模組檢查的是「編碼值」與「系統自身偵測結果」以及變項之間的邏輯是否一致，
+用來抓出程式錯誤或手動改寫後的矛盾。它使用的偵測數據與編碼器相同，
+因此「通過」不代表編碼正確，不能當作評分者間信度或準確率報告。
 """
 
-import json
+from vision_analyzer import FACE_RATIO_THRESHOLD
+
+DISCLAIMER = "本抽驗僅檢查編碼與系統偵測結果是否一致，不代表編碼正確率；請搭配人工覆核清單。"
+
+
+def _check(rule_id, dimension, passed, detail):
+    status = "SKIP" if passed is None else ("PASS" if passed else "FAIL")
+    return {"rule_id": rule_id, "dimension": dimension, "passed": passed, "detail": detail, "status": status}
+
 
 def validate_coding(coded_data, audio_info, visual_info):
     """
-    Validates coded variables against ground-truth multimodal facts.
-    Returns a validation report with pass/fail checks, confidence score, and review alerts.
+    Validates coded variables against the pipeline's detected facts.
+    Returns a report with per-rule results, consistency rate and the manual-review list.
     """
-    vid = coded_data["video_id"]
-    title = coded_data["title"]
-
-    # Flatten coded variables into dict
     vars_map = {}
-    reasons_map = {}
     for blk in coded_data["encoded_blocks"]:
         for row in blk["rows"]:
             vars_map[row["variable"]] = str(row["code"]).strip()
-            reasons_map[row["variable"]] = row["reason"]
 
     checks = []
 
-    # Check 1: Face Visibility vs Face Detection
-    max_faces = visual_info.get("max_faces", 0)
+    # V_RULE_01: Face visibility vs face detection (same threshold as the analyzer)
+    coded_face = vars_map.get("臉部可見")
     face_ratio = visual_info.get("face_ratio", 0.0)
-    coded_face = vars_map.get("臉部可見", "0")
-
-    if face_ratio > 0.15:
-        expected_face = "1"
+    if coded_face is None:
+        checks.append(_check("V_RULE_01", "視覺擬人化 - 臉部可見", None, "編碼架構無此變項"))
+    elif not visual_info.get("face_detection_available", True):
+        checks.append(_check("V_RULE_01", "視覺擬人化 - 臉部可見", None,
+                             f"人臉偵測不可用（{visual_info.get('face_detection_method')}），需人工判定"))
     else:
-        expected_face = "0"
+        expected = "1" if face_ratio > FACE_RATIO_THRESHOLD else "0"
+        checks.append(_check("V_RULE_01", "視覺擬人化 - 臉部可見", coded_face == expected,
+                             f"編碼值: {coded_face}，預期: {expected}（含人臉影格比例 {face_ratio*100:.1f}%，"
+                             f"門檻 {FACE_RATIO_THRESHOLD*100:.0f}%，最高人臉數 {visual_info.get('max_faces', 0)}）"))
 
-    face_check_pass = (coded_face == expected_face)
-    checks.append({
-        "rule_id": "V_RULE_01",
-        "dimension": "視覺擬人化 - 臉部可見",
-        "passed": face_check_pass,
-        "detail": f"編碼值: {coded_face}，檢測值: 臉部影格比例 {face_ratio*100:.1f}% (最高人臉數: {max_faces})",
-        "status": "PASS" if face_check_pass else "FAIL"
-    })
-
-    # Check 2: Questioning Cue vs Transcript Text
+    # V_RULE_02: Questioning cue vs transcript
     cues = audio_info.get("cues", {})
-    has_q = cues.get("has_question", False)
-    coded_q = vars_map.get("提問", "0")
-    expected_q = "1" if has_q else "0"
-
-    q_check_pass = (coded_q == expected_q)
-    checks.append({
-        "rule_id": "V_RULE_02",
-        "dimension": "角色功能 - 提問",
-        "passed": q_check_pass,
-        "detail": f"編碼值: {coded_q}，逐字稿問句偵測數: {cues.get('question_count', 0)} 處",
-        "status": "PASS" if q_check_pass else "FAIL"
-    })
-
-    # Check 3: Audio Presence vs Voice Type
-    seg_count = len(audio_info.get("segments", []))
-    coded_voice = vars_map.get("語音類型", "無語音")
-    if seg_count > 0:
-        voice_check_pass = (coded_voice in ["真人", "自然合成", "明顯合成"])
+    coded_q = vars_map.get("提問")
+    if coded_q is None:
+        checks.append(_check("V_RULE_02", "角色功能 - 提問", None, "編碼架構無此變項"))
     else:
-        voice_check_pass = (coded_voice == "無語音")
+        expected_q = "1" if cues.get("has_question") else "0"
+        checks.append(_check("V_RULE_02", "角色功能 - 提問", coded_q == expected_q,
+                             f"編碼值: {coded_q}，逐字稿問句偵測數: {cues.get('question_count', 0)} 處"))
 
-    checks.append({
-        "rule_id": "V_RULE_03",
-        "dimension": "聽覺擬人化 - 語音類型",
-        "passed": voice_check_pass,
-        "detail": f"編碼值: {coded_voice}，音訊轉錄句數: {seg_count} 句",
-        "status": "PASS" if voice_check_pass else "FAIL"
-    })
+    # V_RULE_03: Audio presence vs voice type
+    seg_count = len(audio_info.get("segments", []))
+    coded_voice = vars_map.get("語音類型")
+    if coded_voice is None:
+        checks.append(_check("V_RULE_03", "聽覺擬人化 - 語音類型", None, "編碼架構無此變項"))
+    else:
+        ok = (coded_voice != "無語音") if seg_count > 0 else (coded_voice == "無語音")
+        checks.append(_check("V_RULE_03", "聽覺擬人化 - 語音類型", ok,
+                             f"編碼值: {coded_voice}，音訊轉錄句數: {seg_count} 句"))
 
-    # Check 4: Body Presentation vs Human Appearance Consistency
+    # V_RULE_04: Embodiment logic
     body_val = vars_map.get("身體呈現", "")
     appear_val = vars_map.get("人類外觀程度", "")
-
+    face_val = vars_map.get("臉部可見", "")
     if "手部" in body_val:
-        emb_pass = (appear_val == "低" and coded_face == "0")
-        emb_detail = f"局部手部操作示範，外觀程度應為低且無臉部 (實測: 外觀={appear_val}, 臉部={coded_face})"
+        ok = (appear_val == "低" and face_val == "0")
+        detail = f"局部手部操作，外觀程度應為低且無臉部（實測: 外觀={appear_val}, 臉部={face_val}）"
     elif appear_val == "高":
-        emb_pass = ("上半身" in body_val or "全身" in body_val or "頭像" in body_val)
-        emb_detail = f"高度人類外觀，身體呈現應為頭像/上半身/全身 (實測: {body_val})"
+        ok = any(k in body_val for k in ("上半身", "全身", "頭像"))
+        detail = f"高度人類外觀，身體呈現應為頭像／上半身／全身（實測: {body_val}）"
     else:
-        emb_pass = True
-        emb_detail = f"外觀程度={appear_val}，身體呈現={body_val}，邏輯相符"
+        ok = True
+        detail = f"外觀程度={appear_val}，身體呈現={body_val}，邏輯相符"
+    checks.append(_check("V_RULE_04", "視覺具身性邏輯連貫性", ok, detail))
 
-    checks.append({
-        "rule_id": "V_RULE_04",
-        "dimension": "視覺具身性邏輯連貫性",
-        "passed": emb_pass,
-        "detail": emb_detail,
-        "status": "PASS" if emb_pass else "FAIL"
-    })
-
-    # Check 5: Main Role vs Knowledge Explanation
+    # V_RULE_05: Main role vs knowledge explanation
     role_val = vars_map.get("主要角色", "")
     exp_val = vars_map.get("知識講解", "0")
     if "expert" in role_val:
-        role_pass = (exp_val == "1")
-        role_detail = f"專家型角色應具備知識講解 (實測: 角色={role_val}, 知識講解={exp_val})"
+        ok = (exp_val == "1")
+        detail = f"專家型角色應具備知識講解（實測: 角色={role_val}, 知識講解={exp_val}）"
     else:
-        role_pass = True
-        role_detail = f"角色={role_val}，功能配置合理"
+        ok = True
+        detail = f"角色={role_val}，無須檢查知識講解"
+    checks.append(_check("V_RULE_05", "主要角色與功能配置連貫性", ok, detail))
 
-    checks.append({
-        "rule_id": "V_RULE_05",
-        "dimension": "主要角色與功能配置連貫性",
-        "passed": role_pass,
-        "detail": role_detail,
-        "status": "PASS" if role_pass else "FAIL"
-    })
+    # V_RULE_06: Metadata completeness
+    problems = []
+    if not (coded_data.get("duration") or 0) > 0:
+        problems.append("影片長度不大於 0")
+    if not str(coded_data.get("title") or "").strip():
+        problems.append("標題空白")
+    if not str(coded_data.get("video_id") or "").strip():
+        problems.append("Video ID 空白")
+    checks.append(_check("V_RULE_06", "詮釋資料完整性", not problems,
+                         "；".join(problems) if problems else
+                         f"長度 {coded_data.get('duration')} 秒，標題與 ID 皆已填寫"))
 
-    # Calculate overall confidence score
-    passed_count = sum(1 for c in checks if c["passed"])
-    total_checks = len(checks)
-    confidence_score = round((passed_count / total_checks) * 100, 1)
+    evaluated = [c for c in checks if c["passed"] is not None]
+    passed_count = sum(1 for c in evaluated if c["passed"])
+    total = len(evaluated)
+    rate = round(passed_count / total * 100, 1) if total else 0.0
+    if total == 0:
+        overall = "SKIP"
+    elif passed_count == total:
+        overall = "PASS"
+    elif rate >= 80:
+        overall = "WARN"
+    else:
+        overall = "FAIL"
 
-    overall_status = "PASS" if confidence_score == 100 else ("WARN" if confidence_score >= 80 else "FAIL")
-
+    review_items = coded_data.get("review_items", [])
     return {
-        "video_id": vid,
-        "title": title,
-        "overall_status": overall_status,
-        "confidence_score": confidence_score,
-        "passed_checks": f"{passed_count} / {total_checks}",
-        "checks": checks
+        "video_id": coded_data["video_id"],
+        "title": coded_data["title"],
+        "overall_status": overall,
+        "consistency_rate": rate,
+        "passed_checks": f"{passed_count} / {total}",
+        "skipped_checks": len(checks) - total,
+        "checks": checks,
+        "review_items": review_items,
+        "disclaimer": DISCLAIMER
     }
 
 
 def print_validation_report(report):
+    icons = {"PASS": "✅", "FAIL": "❌", "SKIP": "⏭️"}
     print("=" * 60)
-    print(f"【抽驗核對報告】Video ID: {report['video_id']} - {report['title']}")
-    print(f"抽驗結果狀態: [{report['overall_status']}]　可信度評分: {report['confidence_score']}%　通過項數: {report['passed_checks']}")
+    print(f"【一致性抽驗報告】Video ID: {report['video_id']} - {report['title']}")
+    print(f"抽驗結果: [{report['overall_status']}]　一致性通過率: {report['consistency_rate']}%　"
+          f"通過項數: {report['passed_checks']}　略過: {report['skipped_checks']}")
+    print(f"說明: {report['disclaimer']}")
     print("-" * 60)
     for c in report["checks"]:
-        icon = "✅" if c["passed"] else "❌"
-        print(f" {icon} [{c['rule_id']}] {c['dimension']}: {c['status']}")
-        print(f"    佐證細節: {c['detail']}")
+        print(f" {icons[c['status']]} [{c['rule_id']}] {c['dimension']}: {c['status']}")
+        print(f"    細節: {c['detail']}")
+    print("-" * 60)
+    items = report.get("review_items", [])
+    if items:
+        print(f"⚠️  需人工覆核 {len(items)} 項: " + "、".join(items))
+    else:
+        print("需人工覆核: 無")
     print("=" * 60)

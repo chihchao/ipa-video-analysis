@@ -2,30 +2,48 @@
 # -*- coding: utf-8 -*-
 """
 ipa_coder.py - Rule-based multimodal inference engine mapping evidence to IPA coding dimensions.
+
+本引擎以「關鍵詞比對＋影格人臉／膚色統計」做初步編碼。凡是規則無法直接觀察、
+只能推定或系統根本無法判定的變項，都會在該列標記 `review: True` 與 `review_note`，
+並彙整到「判定困難／備忘」，提醒研究者人工覆核。
 """
+
+ANIMATION_TITLE_KEYWORDS = ["動畫", "卡通", "3D", "動態角色"]
+PROVISIONAL_NOTES = ("provisional", "後判定")
+
+
+def _ex(cues, key):
+    """Returns the first example sentence for a cue, or an empty string."""
+    exs = cues.get(key) or []
+    return exs[0].get("text", "") if exs else ""
+
 
 def code_video(assigned_id, video_info, audio_info, visual_info, schema):
     """
     Evaluates evidence against schema and generates structured coding rows per block.
+    Each row: {"variable", "code", "reason", "review", "review_note"}.
     """
     cues = audio_info.get("cues", {})
     transcript_text = audio_info.get("full_text", "")
-    duration = int(round(video_info.get("duration", 0)))
+    duration = int(round(video_info.get("duration") or 0))
     platform = video_info.get("platform", "網路平台")
     source_cat = video_info.get("source_category", "其他")
     pub_year = video_info.get("publish_year", "不明")
     title = video_info.get("title", "")
 
     # Visual indicators
-    face_visible = visual_info.get("face_visible", 0)
+    detection_ok = visual_info.get("face_detection_available", True)
+    face_visible = visual_info.get("face_visible")
     face_ratio = visual_info.get("face_ratio", 0)
     max_skin = visual_info.get("max_skin_ratio", 0)
     presenter_form = visual_info.get("presenter_form", "其他")
+    heuristic_visual = set(visual_info.get("heuristic_fields", []))
 
-    # Detect 3D / 2D animation cues from title or visual
-    is_animation = any(k in title for k in ["動畫", "吉娃斯", "卡通", "動態"])
+    # Animation cue: only generic words in the title; always flagged for review.
+    title_anim_kw = [k for k in ANIMATION_TITLE_KEYWORDS if k in title]
+    is_animation = bool(title_anim_kw)
     if is_animation and face_visible == 1:
-        presenter_form = "3D角色" if "3D" in title or "吉娃斯" in title else "2D動畫"
+        presenter_form = "3D角色" if "3D" in title else "2D動畫"
 
     # Auditory indicators
     has_audio = len(audio_info.get("segments", [])) > 0
@@ -33,9 +51,9 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
     tone = cues.get("tone", "中性")
     emotion = cues.get("emotion", "無")
 
-    # Pedagogical indicators
+    # Pedagogical indicators (keyword matches only)
     has_question = 1 if cues.get("has_question") else 0
-    has_exp = 1 if cues.get("has_knowledge_explanation") or len(transcript_text) > 100 else 0
+    has_exp = 1 if cues.get("has_knowledge_explanation") else 0
     has_thought = 1 if cues.get("has_thought_demo") else 0
     has_attention = 1 if cues.get("has_attention_guidance") else 0
     has_encourage = 1 if cues.get("has_encouragement") else 0
@@ -48,15 +66,19 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
     # Main role
     if has_thought:
         main_role = "peer-motivator-like"
-    elif has_question and has_exp and (has_direct_addr or "老師" in transcript_text or "哥哥" in transcript_text):
+    elif has_question and has_exp and has_direct_addr:
         main_role = "mentor-like"
     elif has_exp:
         main_role = "expert-like"
     else:
         main_role = "mixed"
 
-    # Encoded blocks dict
+    face_code = "不明" if face_visible is None else str(face_visible)
+    face_known = face_visible is not None
+
     encoded_blocks = []
+    review_items = []
+    var_index = {}
 
     for block_def in schema:
         blk_name = block_def["block"]
@@ -64,8 +86,10 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
 
         for var_def in block_def["variables"]:
             var_name = var_def["name"]
+            notes = var_def.get("notes", "")
             code_val = ""
             reason = ""
+            review_note = ""
 
             if var_name == "Video ID":
                 code_val = assigned_id
@@ -73,11 +97,13 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
 
             elif var_name == "來源":
                 code_val = source_cat
-                reason = f"發布者／頻道為「{video_info.get('uploader')}」，歸類為{source_cat}資源。"
+                reason = f"發布者／頻道為「{video_info.get('uploader')}」，依平台規則歸類為{source_cat}。"
 
             elif var_name == "發布年份":
                 code_val = pub_year
-                reason = f"頁面或串流詮釋資料標示製作／上傳年份為 {pub_year}。"
+                reason = f"頁面或串流詮釋資料標示之年份為 {pub_year}。"
+                if pub_year in ("", "不明", None):
+                    review_note = "詮釋資料未提供發布年份。"
 
             elif var_name == "影片長度":
                 code_val = f"{duration} 秒"
@@ -86,148 +112,191 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
             elif var_name == "教學者呈現形式":
                 code_val = presenter_form
                 if presenter_form == "真人":
-                    if face_visible == 1:
-                        reason = "畫面中教學示範由真實人類教師親自出鏡主講與操作。"
-                    else:
-                        reason = "畫面中由真實人類手部操作示範工具，未出現虛擬化身或全身人偶。"
+                    reason = ("影格中偵測到人臉，推定為真人出鏡。" if face_visible == 1
+                              else "影格無人臉但膚色比例偏高，推定為真人手部操作示範。")
                 elif "動畫" in presenter_form or "角色" in presenter_form:
-                    reason = f"全片以人格化之 {presenter_form} 為主體進行情境引導與探索。"
+                    reason = f"影格偵測到臉部，且標題含「{'、'.join(title_anim_kw)}」，推定為{presenter_form}。"
                 else:
-                    reason = "畫面以資訊圖表、投影片或動態幾何圖層為主，無具象教學代理人角色。"
+                    reason = "影格未偵測到人臉或明顯膚色區域，推定以圖表、投影片或動畫圖層為主。"
+                review_note = "依人臉與膚色統計推定，無法區分真人、虛擬真人與動畫角色。"
 
             elif var_name == "人類外觀程度":
                 code_val = visual_info.get("human_appearance", "低")
-                if code_val == "高":
-                    reason = "具備完整人類五官、面部表情或完整人體肢體動作。"
-                elif code_val == "中":
-                    reason = "具備擬人化五官但為簡化或誇張卡通造型。"
-                else:
-                    reason = "僅局部手部或無人形角色，擬人化外觀程度為低。"
+                reason = {"高": "影格中經常出現人臉。",
+                          "中": "具擬人化五官但為簡化造型。"}.get(code_val, "僅局部手部或無人形角色。")
+                if "human_appearance" in heuristic_visual:
+                    review_note = "依畫面型態推定。"
 
             elif var_name == "臉部可見":
-                code_val = str(face_visible)
-                reason = f"影格偵測結果：全片共抽樣 {visual_info.get('total_frames', 0)} 張影格，包含臉部之影格比例為 {visual_info.get('face_ratio', 0)*100:.1f}%。"
+                code_val = face_code
+                if face_known:
+                    reason = (f"共抽樣 {visual_info.get('total_frames', 0)} 張影格，含人臉影格比例 "
+                              f"{face_ratio*100:.1f}%（偵測器：{visual_info.get('face_detection_method')}）。")
+                else:
+                    reason = f"人臉偵測未執行（{visual_info.get('face_detection_method')}）。"
+                    review_note = "人臉偵測不可用，需人工判定。"
 
             elif var_name == "表情":
                 code_val = visual_info.get("facial_expression", "無")
-                reason = "臉部表情生動且有顯著變化。" if code_val == "明顯" else "未出現清晰人臉，無可觀察之面部表情。"
+                reason = ("畫面出現人臉，預設為「明顯」。" if code_val == "明顯"
+                          else "未偵測到清晰人臉，無可觀察之面部表情。")
+                if code_val != "無" or not face_known:
+                    review_note = "系統未分析表情變化，僅依是否有人臉套用預設值。"
 
             elif var_name == "身體呈現":
                 code_val = visual_info.get("body_presentation", "其他")
-                reason = f"畫面呈現教學者之 {code_val}。"
+                reason = f"依人臉與膚色統計推定為「{code_val}」。"
+                if code_val != "其他 不適用" or not face_known:
+                    review_note = "系統未偵測身體範圍，無法區分頭像、上半身與全身。"
 
             elif var_name == "動作／手勢":
                 code_val = visual_info.get("gestures", "無")
-                reason = "手部操作真實工具或道具，具備高度教學示範性。" if code_val == "教學指示性" else "僅有畫面圖文動態切換，無代理人肢體手勢。"
+                reason = ("畫面有人物或手部，預設為教學指示性手勢。" if code_val == "教學指示性"
+                          else "畫面未見代理人人物或手部。")
+                if code_val != "無" or not face_known:
+                    review_note = "系統未分析動作，僅依畫面型態套用預設值。"
 
             elif var_name == "視線／面向":
                 code_val = visual_info.get("gaze_orientation", "不明")
-                reason = "視線在面對鏡頭與注視教具之間切換。" if code_val == "鏡頭／教材混合" else f"畫面重心專注於 {code_val}。"
+                reason = f"依畫面型態推定為「{code_val}」。"
+                if code_val != "不明" or not face_known:
+                    review_note = "系統未分析視線方向。"
 
             elif var_name == "語音類型":
                 code_val = voice_type
-                reason = "由專業母語真人配音錄製，音質流暢自然。" if voice_type == "真人" else "音訊為機器語音合成或無口語配音。"
+                reason = (f"音訊轉錄出 {len(audio_info.get('segments', []))} 句語音。" if has_audio
+                          else "音訊未轉錄出任何語句。")
+                if has_audio:
+                    review_note = "系統無法區分真人錄音與合成語音（TTS），預設為真人。"
 
             elif var_name == "語調":
                 code_val = tone
-                reason = "具備生動教學引導之抑揚頓挫，語調親切有起伏。" if tone == "表達性" else "語調客觀平穩，專注於概念傳遞。"
+                reason = ("逐字稿含問句或多處對話式語句，推定為表達性。" if tone == "表達性"
+                          else "逐字稿以陳述句為主，推定為中性。")
+                review_note = "由逐字稿文字推定，未分析實際聲學語調。"
 
             elif var_name == "情緒表現":
                 code_val = emotion
-                reason = "帶有熱情、困惑或鼓勵之豐富情感投射。" if emotion == "明顯" else ("語氣溫和親切，維持平穩教學情感。" if emotion == "弱" else "無情緒起伏。")
+                reason = {"明顯": f"逐字稿出現鼓勵語（例：「{_ex(cues, 'encouragement_examples')}」）。",
+                          "弱": "有語音但未出現鼓勵／情緒詞。"}.get(emotion, "無語音。")
+                if has_audio:
+                    review_note = "由關鍵詞推定，未分析聲音情緒。"
 
             elif var_name == "主要角色":
                 code_val = main_role
-                reason = f"教學功能與互動取向最符合 {main_role} 角色特質。"
+                reason = (f"依功能線索推定：思考示範={has_thought}、提問={has_question}、"
+                          f"知識講解={has_exp}、直接稱呼={has_direct_addr}。")
 
             elif var_name == "知識講解":
                 code_val = str(has_exp)
-                reason = "逐字稿中系統性解說核心學科概念與工具原理。" if has_exp else "未包含直接學科概念講述。"
+                if has_exp:
+                    reason = f"逐字稿含定義／說明句型（例：「{_ex(cues, 'explanation_examples')}」）。"
+                else:
+                    reason = "逐字稿未命中定義／說明句型。"
+                    if len(transcript_text) > 100:
+                        review_note = "逐字稿有相當長度但未命中句型，可能漏判，請人工確認。"
 
             elif var_name == "提問":
                 code_val = str(has_question)
-                ex_text = cues.get("question_examples", [{}])[0].get("text", "") if cues.get("question_examples") else ""
-                reason = f"逐字稿包含教學提問與思考促發句（例：「{ex_text}」）。" if has_question else "全片未向學習者提出口語問句或互動題目。"
+                reason = (f"逐字稿含 {cues.get('question_count', 0)} 處問句（例：「{_ex(cues, 'question_examples')}」）。"
+                          if has_question else "逐字稿未偵測到問句或疑問詞。")
 
             elif var_name == "思考示範":
                 code_val = str(has_thought)
-                reason = "展示自我對話、疑難反思或試誤推理歷程。" if has_thought else "直接給予標準步驟或結論，未示範內心推理思維歷程。"
+                reason = (f"逐字稿含自我推理句型（例：「{_ex(cues, 'thought_examples')}」）。" if has_thought
+                          else "逐字稿未命中思考示範句型。")
 
             elif var_name == "注意引導":
                 code_val = str(has_attention)
-                reason = "口語提示觀察焦點並配合動態框線、指標或特寫。" if has_attention else "畫面以常規簡報播放，無強化之注意力引導機制。"
+                reason = (f"逐字稿含注意引導語（例：「{_ex(cues, 'attention_examples')}」）。" if has_attention
+                          else "逐字稿未命中注意引導語。")
+                review_note = "僅檢查口語，未分析畫面上的箭頭、框線等視覺標註。"
 
             elif var_name == "鼓勵／情感支持":
                 code_val = str(has_encourage)
-                reason = "包含對學習者或同伴的讚美、加油或肯定反饋。" if has_encourage else "聚焦學科知識解說，無個人情感激勵或安慰。"
+                reason = (f"逐字稿含鼓勵語（例：「{_ex(cues, 'encouragement_examples')}」）。" if has_encourage
+                          else "逐字稿未命中鼓勵語。")
 
             elif var_name == "對話式語言":
                 code_val = str(has_conv)
-                reason = "使用「我們」、「你」、「你看」等對話式語法降低社交距離。" if has_conv else "使用第三方客觀陳述或書面語體。"
+                reason = (f"逐字稿含對話式語法（例：「{_ex(cues, 'conversational_examples')}」）。" if has_conv
+                          else "逐字稿未命中「我們」、「你看」等對話式語法。")
 
             elif var_name == "直接稱呼學習者":
                 code_val = str(has_direct_addr)
-                reason = "使用「同學們」、「小朋友」等詞彙直接呼喚觀眾。" if has_direct_addr else "未使用專屬第二人稱或學童稱謂呼喚觀眾。"
+                reason = (f"逐字稿含直接稱呼（例：「{_ex(cues, 'direct_address_examples')}」）。" if has_direct_addr
+                          else "逐字稿未命中「同學們」、「小朋友」等稱呼。")
 
             elif var_name == "禮貌／鼓勵語句":
                 code_val = str(has_polite)
-                reason = "包含「請」、「謝謝」、「歡迎」或結尾道別語句。" if has_polite else "無客套或社交禮貌詞彙。"
+                reason = (f"逐字稿含禮貌語（例：「{_ex(cues, 'politeness_examples')}」）。" if has_polite
+                          else "逐字稿未命中「請」、「謝謝」、「歡迎」等禮貌語。")
 
-            elif var_name == "性別呈現":
+            elif var_name in ("性別呈現", "年齡組別", "服裝"):
+                code_val = "不明" if var_name != "服裝" else "其他 不適用"
                 if face_visible == 1:
-                    code_val = "男性" if "男" in title or "哥哥" in transcript_text else ("女性" if "女" in title or "吉娃斯" in title else "類別")
+                    reason = "影格中有人物，但系統未分析外觀屬性。"
+                    review_note = f"「{var_name}」需人工觀看影片判定。"
+                elif face_visible is None:
+                    reason = "人臉偵測不可用。"
+                    review_note = f"「{var_name}」需人工觀看影片判定。"
                 else:
-                    code_val = "不明"
-                reason = "依據視覺可見面貌特徵判定。" if code_val != "不明" else "無臉部特徵可供客觀辨識視覺性別。"
-
-            elif var_name == "年齡組別":
-                if face_visible == 1:
-                    code_val = "兒童" if "吉娃斯" in title or "小朋友" in transcript_text else "青年／成人"
-                else:
-                    code_val = "不明"
-                reason = f"依角色模型外貌判定為{code_val}。" if code_val != "不明" else "缺乏全身視覺人像參照，保守判定為不明。"
-
-            elif var_name == "服裝":
-                if face_visible == 1:
-                    code_val = "角色服裝" if is_animation else "休閒／教師"
-                    reason = f"教學者著{code_val}風格服飾。"
-                else:
-                    code_val = "其他 不適用"
-                    reason = "無教學代理人全身或服裝畫面。"
+                    reason = "影格未偵測到人臉，無外觀特徵可供判定。"
 
             elif var_name == "擬人化程度":
                 code_val = visual_info.get("human_appearance", "低")
-                reason = f"全片視覺擬人化與互動呈現綜合評定為{code_val}。"
+                reason = f"沿用「人類外觀程度」之推定值（{code_val}）。"
 
             elif var_name == "主要角色定位":
-                code_val = "expert" if "expert" in main_role else ("mentor" if "mentor" in main_role else "peer-motivator")
-                reason = f"教學整體目標聚焦於{code_val}定位。"
+                code_val = {"expert-like": "expert", "mentor-like": "mentor",
+                            "peer-motivator-like": "peer-motivator"}.get(main_role, "mixed")
+                reason = f"沿用「主要角色」之推定值（{main_role}）。"
 
             elif var_name == "新出現特徵":
-                if max_skin > 0.2 and face_visible == 0:
-                    code_val = "局部真人實物操作結合擴增動態標籤（Augmented Real-Object Demonstration）"
-                    reason = "以手部實物操作搭配幾何圖層標註，兼具生活情境真實性與抽象力學符號連結。"
+                if face_visible == 0 and max_skin > 0.2:
+                    code_val = "（系統初步描述）局部真人手部實物操作"
                 elif is_animation:
-                    code_val = "世界內生情境敘事整合力學圖解（Diegetic Narrative Embeddedness）"
-                    reason = "將科學概念融入生活冒險故事道具中，透過遭遇問題觸發探索動機。"
+                    code_val = "（系統初步描述）動畫角色情境敘事"
+                elif face_visible == 1:
+                    code_val = "（系統初步描述）真人出鏡講授"
                 else:
-                    code_val = "去背沉浸式真人講授（Immersive Integrated Studio）" if face_visible == 1 else "多模態圖文動態解析"
-                    reason = "結合主講者與圖文動態同屏展示。"
+                    code_val = "（系統初步描述）圖文動態解析"
+                reason = "依畫面型態產生的初步描述，非實際觀察到的新特徵。"
+                review_note = "開放紀錄需由研究者觀看影片後填寫。"
 
             elif var_name == "判定困難／備忘":
-                code_val = "多模態全自動化解析驗證"
-                reason = "透過 Whisper 神經網路逐字稿對齊與 Apple Vision 影格檢測，各項指標皆具客觀證據支持。"
+                # Filled after all other rows are coded (see below).
+                code_val = "__PENDING__"
 
-            row_items.append({
+            else:
+                reason = "本變項沒有對應的自動判定規則，需人工編碼。"
+                review_note = "無自動判定規則。"
+
+            if not review_note and any(n in notes for n in PROVISIONAL_NOTES):
+                review_note = f"編碼架構標記為 {notes}，建議人工覆核。"
+
+            row = {
                 "variable": var_name,
                 "code": code_val,
-                "reason": reason
-            })
+                "reason": reason,
+                "review": bool(review_note),
+                "review_note": review_note
+            }
+            if review_note:
+                review_items.append(var_name)
+            var_index[var_name] = row
+            row_items.append(row)
 
-        encoded_blocks.append({
-            "block": blk_name,
-            "rows": row_items
-        })
+        encoded_blocks.append({"block": blk_name, "rows": row_items})
+
+    memo = var_index.get("判定困難／備忘")
+    if memo:
+        if review_items:
+            memo["code"] = f"需人工覆核 {len(review_items)} 項：" + "、".join(review_items)
+            memo["reason"] = "以下變項由規則推定或系統無法判定，詳見各列覆核說明。"
+        else:
+            memo["code"] = "無"
+            memo["reason"] = "所有變項皆有直接偵測證據。"
 
     return {
         "video_id": assigned_id,
@@ -236,5 +305,6 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
         "duration": duration,
         "publish_year": pub_year,
         "source": source_cat,
+        "review_items": review_items,
         "encoded_blocks": encoded_blocks
     }
