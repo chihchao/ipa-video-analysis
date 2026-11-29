@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+.venv/
+venv/
+ENV/
+
+# Output and temporary scratch files
+scratch/
+output/
+tmp/
+*.wav
+*.mp4
+*.tmp
+frames/
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride

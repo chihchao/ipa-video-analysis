@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+transcriber.py - Speech-to-text with Whisper, timestamp alignment, and pedagogical cue detection.
+"""
+
+import wave
+import json
+import re
+import numpy as np
+
+
+# Simple Simplified to Traditional mapping dictionary for common educational terms
+S2T_DICT = {
+    "杠杆": "槓桿", "支点": "支點", "施力点": "施力點", "抗力点": "抗力點", "施力臂": "施力臂",
+    "抗力臂": "抗力臂", "积木": "積木", "拆解器": "拆解器", "失利点": "施力點", "失利币": "施力臂",
+    "抗利点": "抗力點", "抗利币": "抗力臂", "翘翘板": "翹翹板", "拔钉器": "拔釘器", "轮轴": "輪軸",
+    "观察": "觀察", "发现": "發現", "动画": "動畫", "同学们": "同學們", "这": "這", "么": "麼",
+    "为什么": "為什麼", "哪些": "哪些", "怎么": "怎麼", "让我们": "讓我們", "来看": "來看",
+    "找一找": "找一找", "仔细": "仔細", "思考": "思考", "我们": "我們", "你们": "你們"
+}
+
+def to_traditional_chinese(text):
+    for s, t in S2T_DICT.items():
+        text = text.replace(s, t)
+    return text
+
+
+def transcribe_audio(wav_path, model_size="small", compute_type="int8"):
+    from faster_whisper import WhisperModel
+
+    # Read WAV via standard wave module to float32 numpy array
+    with wave.open(wav_path, "rb") as wf:
+        n_frames = wf.getnframes()
+        sample_rate = wf.getframerate()
+        data = wf.readframes(n_frames)
+        audio = np.frombuffer(data, dtype=np.int16).astype(np.float32) / 32768.0
+
+    duration = len(audio) / sample_rate
+
+    print(f"[Transcriber] Loading Whisper model ({model_size}, {compute_type}) ...")
+    model = WhisperModel(model_size, device="cpu", compute_type=compute_type)
+
+    print(f"[Transcriber] Transcribing {duration:.1f}s audio ...")
+    segments, info = model.transcribe(audio, language="zh")
+
+    transcript_segments = []
+    full_text_list = []
+
+    for seg in segments:
+        clean_text = to_traditional_chinese(seg.text.strip())
+        transcript_segments.append({
+            "start": round(seg.start, 2),
+            "end": round(seg.end, 2),
+            "text": clean_text
+        })
+        full_text_list.append(clean_text)
+
+    full_transcript = " ".join(full_text_list)
+
+    # Analyze pedagogical cues
+    cue_analysis = analyze_pedagogical_cues(transcript_segments, full_transcript)
+
+    return {
+        "duration": duration,
+        "language": info.language,
+        "language_probability": info.language_probability,
+        "full_text": full_transcript,
+        "segments": transcript_segments,
+        "cues": cue_analysis
+    }
+
+
+def analyze_pedagogical_cues(segments, full_text):
+    """Detects pedagogical and social interaction cues from transcripts."""
+    # 1. Questions (提問)
+    q_patterns = [r'[？?]', r'為什麼', r'为何', r'哪些', r'如何', r'怎麼', r'是不是', r'有沒有', r'找一找', r'想一想', r'試試看', r'能想到嗎', r'可以利用哪些']
+    question_matches = []
+    for seg in segments:
+        if any(re.search(p, seg["text"]) for p in q_patterns):
+            question_matches.append(seg)
+
+    # 2. Attention guidance (注意引導)
+    att_patterns = [r'仔細觀察', r'看清楚', r'注意看', r'請看', r'可以看到', r'會發現', r'找一找', r'看這裡']
+    att_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in att_patterns)]
+
+    # 3. Knowledge explanation (知識講解)
+    exp_patterns = [r'稱為', r'定義為', r'分別是', r'是.*點', r'這就是', r'原則是', r'等於', r'等同於']
+    exp_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in exp_patterns)]
+
+    # 4. Thought demo (思考示範)
+    thought_patterns = [r'我是這樣想的', r'如果我先', r'好像不對', r'讓我試試', r'為什麼會失敗', r'原來如此']
+    thought_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in thought_patterns)]
+
+    # 5. Encouragement / Emotional support (鼓勵／情感支持)
+    enc_patterns = [r'太棒了', r'做得好', r'加油', r'別灰心', r'很厲害', r'恭喜', r'沒關係']
+    enc_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in enc_patterns)]
+
+    # 6. Conversational style (對話式語言)
+    conv_patterns = [r'我們', r'你看', r'大家', r'你一定', r'那麼我們', r'一起來']
+    conv_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in conv_patterns)]
+
+    # 7. Direct address (直接稱呼學習者)
+    addr_patterns = [r'同學們', r'小朋友', r'各位觀眾', r'大家好', r'同學']
+    addr_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in addr_patterns)]
+
+    # 8. Politeness / courtesy (禮貌語句)
+    pol_patterns = [r'請', r'謝謝', r'歡迎', r'下次見', r'祝大家']
+    pol_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in pol_patterns)]
+
+    return {
+        "has_question": len(question_matches) > 0,
+        "question_count": len(question_matches),
+        "question_examples": question_matches[:3],
+        "has_attention_guidance": len(att_matches) > 0,
+        "attention_examples": att_matches[:3],
+        "has_knowledge_explanation": len(exp_matches) > 0,
+        "explanation_examples": exp_matches[:3],
+        "has_thought_demo": len(thought_matches) > 0,
+        "thought_examples": thought_matches[:3],
+        "has_encouragement": len(enc_matches) > 0,
+        "encouragement_examples": enc_matches[:3],
+        "has_conversational_style": len(conv_matches) > 0,
+        "conversational_examples": conv_matches[:3],
+        "has_direct_address": len(addr_matches) > 0,
+        "direct_address_examples": addr_matches[:3],
+        "has_politeness": len(pol_matches) > 0,
+        "politeness_examples": pol_matches[:3],
+        "voice_type": "真人" if len(segments) > 0 else "無語音",
+        "tone": "表達性" if len(question_matches) > 0 or len(conv_matches) > 2 else "中性",
+        "emotion": "明顯" if len(enc_matches) > 0 else ("弱" if len(segments) > 0 else "無")
+    }
+
+
+if __name__ == "__main__":
+    import sys
+    test_wav = sys.argv[1] if len(sys.argv) > 1 else "/tmp/v038.wav"
+    res = transcribe_audio(test_wav)
+    print("Transcript summary:")
+    print("Text length:", len(res["full_text"]))
+    print("Cues detected:", res["cues"])
