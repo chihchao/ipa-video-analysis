@@ -34,7 +34,7 @@ from validator import validate_coding, print_validation_report
 
 
 def process_single_video(url, assigned_id, schema, out_dir, formats, do_validate=True, scratch_dir=None,
-                         title_hint=None):
+                         title_hint=None, whisper_model="small"):
     print(f"\n{'='*70}")
     print(f"▶ [IPA Pipeline] 開始處理影片: {url} (ID: {assigned_id})")
     print(f"{'='*70}")
@@ -60,7 +60,7 @@ def process_single_video(url, assigned_id, schema, out_dir, formats, do_validate
 
     # Step 3: Speech-to-Text & Transcribe
     print("\n[Step 3/5] 進行神經網路語音轉錄與時間軸對齊...")
-    audio_info = transcribe_audio(media_res["wav_path"])
+    audio_info = transcribe_audio(media_res["wav_path"], model_size=whisper_model)
     print(f"  • 轉錄句數: {len(audio_info.get('segments', []))} 句")
     print(f"  • 教學提問: {'有' if audio_info['cues']['has_question'] else '無'}")
     print(f"  • 注意引導: {'有' if audio_info['cues']['has_attention_guidance'] else '無'}")
@@ -127,6 +127,9 @@ def main():
     parser.add_argument("--schema", "-s", help="Path to coding schema (.docx, .md)")
     parser.add_argument("--outdir", "-o", default="IPA特徵架構分析報告", help="Output directory")
     parser.add_argument("--format", "-f", default="docx,xlsx,csv", help="Output formats: docx, xlsx, csv, all")
+    parser.add_argument("--whisper-model", default="small",
+                        help="faster-whisper model: tiny, base, small (default), medium, large-v3 "
+                             "(larger = more accurate transcript, slower)")
     parser.add_argument("--validate", action=argparse.BooleanOptionalAction, default=True,
                         help="Run the post-coding consistency check (default on; use --no-validate to skip)")
 
@@ -157,7 +160,8 @@ def main():
                 continue
             try:
                 res = process_single_video(url, vid, schema, args.outdir, formats,
-                                           do_validate=args.validate, title_hint=title_hint)
+                                           do_validate=args.validate, title_hint=title_hint,
+                                           whisper_model=args.whisper_model)
                 all_coded_results.append(res["coded_data"])
             except Exception as e:
                 traceback.print_exc()
@@ -179,7 +183,8 @@ def main():
             sys.exit(2)
 
     elif args.input:
-        process_single_video(args.input, args.id, schema, args.outdir, formats, do_validate=args.validate)
+        process_single_video(args.input, args.id, schema, args.outdir, formats, do_validate=args.validate,
+                             whisper_model=args.whisper_model)
     else:
         print("Please provide either --input <URL> or --input-csv <path.csv>")
         sys.exit(1)

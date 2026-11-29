@@ -8,7 +8,8 @@ ipa_coder.py - Rule-based multimodal inference engine mapping evidence to IPA co
 並彙整到「判定困難／備忘」，提醒研究者人工覆核。
 """
 
-ANIMATION_TITLE_KEYWORDS = ["動畫", "卡通", "3D", "動態角色"]
+ANIMATION_TITLE_KEYWORDS = ["動畫", "卡通", "3D", "2D", "動態角色"]
+PENDING = "待人工判定"  # 系統無法判定、必須由研究者填寫的編碼值（不屬於任何編碼類別）
 PROVISIONAL_NOTES = ("provisional", "後判定")
 
 
@@ -42,8 +43,17 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
     # Animation cue: only generic words in the title; always flagged for review.
     title_anim_kw = [k for k in ANIMATION_TITLE_KEYWORDS if k in title]
     is_animation = bool(title_anim_kw)
+    human_appearance = visual_info.get("human_appearance", "低")
     if is_animation and face_visible == 1:
-        presenter_form = "3D角色" if "3D" in title else "2D動畫"
+        # 標題明示 3D／2D 才直接編碼；只寫「動畫／卡通」時無法區分 2D 與 3D，留待人工判定。
+        if "3D" in title.upper():
+            presenter_form = "3D角色"
+        elif "2D" in title.upper():
+            presenter_form = "2D動畫"
+        else:
+            presenter_form = PENDING
+        # 依操作型定義：卡通化五官或頭身比之擬人角色 → 中
+        human_appearance = "中"
 
     # Auditory indicators
     has_audio = len(audio_info.get("segments", [])) > 0
@@ -106,14 +116,17 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                     review_note = "詮釋資料未提供發布年份。"
 
             elif var_name == "影片長度":
-                code_val = f"{duration} 秒"
-                reason = f"播放器讀取媒體總長度為 {duration} 秒。"
+                code_val = str(duration)
+                reason = f"播放器讀取媒體總長度為 {duration} 秒（編碼值單位：秒）。"
 
             elif var_name == "教學者呈現形式":
                 code_val = presenter_form
                 if presenter_form == "真人":
                     reason = ("影格中偵測到人臉，推定為真人出鏡。" if face_visible == 1
                               else "影格無人臉但膚色比例偏高，推定為真人手部操作示範。")
+                elif presenter_form == PENDING:
+                    reason = (f"影格偵測到臉部，且標題含「{'、'.join(title_anim_kw)}」，推定為動畫角色，"
+                              "但無法自動區分 2D 動畫與 3D 角色。")
                 elif "動畫" in presenter_form or "角色" in presenter_form:
                     reason = f"影格偵測到臉部，且標題含「{'、'.join(title_anim_kw)}」，推定為{presenter_form}。"
                 else:
@@ -121,9 +134,10 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                 review_note = "依人臉與膚色統計推定，無法區分真人、虛擬真人與動畫角色。"
 
             elif var_name == "人類外觀程度":
-                code_val = visual_info.get("human_appearance", "低")
+                code_val = human_appearance
                 reason = {"高": "影格中經常出現人臉。",
-                          "中": "具擬人化五官但為簡化造型。"}.get(code_val, "僅局部手部或無人形角色。")
+                          "中": "影格中有臉部，且標題顯示為動畫／卡通角色，推定為簡化或卡通化造型。"
+                          }.get(code_val, "僅局部手部或無人形角色。")
                 if "human_appearance" in heuristic_visual:
                     review_note = "依畫面型態推定。"
 
@@ -233,18 +247,17 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                           else "逐字稿未命中「請」、「謝謝」、「歡迎」等禮貌語。")
 
             elif var_name in ("性別呈現", "年齡組別", "服裝"):
-                code_val = "不明" if var_name != "服裝" else "其他 不適用"
-                if face_visible == 1:
-                    reason = "影格中有人物，但系統未分析外觀屬性。"
-                    review_note = f"「{var_name}」需人工觀看影片判定。"
-                elif face_visible is None:
-                    reason = "人臉偵測不可用。"
+                if face_visible == 1 or face_visible is None:
+                    code_val = PENDING
+                    reason = ("影格中有人物，但系統未分析外觀屬性。" if face_visible == 1
+                              else "人臉偵測不可用。")
                     review_note = f"「{var_name}」需人工觀看影片判定。"
                 else:
+                    code_val = "不明" if var_name != "服裝" else "其他 不適用"
                     reason = "影格未偵測到人臉，無外觀特徵可供判定。"
 
             elif var_name == "擬人化程度":
-                code_val = visual_info.get("human_appearance", "低")
+                code_val = human_appearance
                 reason = f"沿用「人類外觀程度」之推定值（{code_val}）。"
 
             elif var_name == "主要角色定位":
