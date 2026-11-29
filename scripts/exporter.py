@@ -28,7 +28,16 @@ def set_cell_margins(cell, top=100, bottom=100, left=140, right=140):
     tcPr.append(tcMar)
 
 
-REVIEW_FILL_HEX = "FFF2CC"
+REVIEW_FILL_HEX = "FFF2CC"   # 黃：規則推定或待人工判定
+AGENT_FILL_HEX = "DDEBF7"    # 藍：Agent 依影格／逐字稿初判
+
+
+def code_fill_hex(row_item):
+    if row_item.get("source") == "agent":
+        return AGENT_FILL_HEX
+    if row_item.get("review"):
+        return REVIEW_FILL_HEX
+    return None
 
 
 def reason_with_review(row_item):
@@ -72,9 +81,11 @@ def export_word(coded_data, audio_info, out_path):
     review_items = coded_data.get("review_items", [])
     p_note = doc.add_paragraph()
     p_note.paragraph_format.space_after = Pt(8)
+    agent_items = coded_data.get("agent_items", [])
     r_note = p_note.add_run(
-        "說明：本報告為規則式自動初步編碼。黃底列為系統推定或無法判定之變項"
-        f"（共 {len(review_items)} 項），請研究者觀看影片後人工覆核。")
+        "說明：本報告為自動初步編碼。黃底為規則推定或待人工判定之變項"
+        f"（共 {len(review_items)} 項），請研究者觀看影片後人工覆核；"
+        f"藍底為 Agent 依影格與逐字稿初判之變項（共 {len(agent_items)} 項），建議人工抽查。")
     r_note.font.size = Pt(9.5)
     r_note.font.color.rgb = RGBColor(156, 87, 0)
 
@@ -148,7 +159,8 @@ def export_word(coded_data, audio_info, out_path):
             for c_idx, val in enumerate(vals):
                 cell = r_cells[c_idx]
                 cell.text = str(val)
-                set_cell_background(cell, REVIEW_FILL_HEX if (row_item.get("review") and c_idx == 1) else bg)
+                fill = code_fill_hex(row_item) if c_idx == 1 else None
+                set_cell_background(cell, fill or bg)
                 set_cell_margins(cell, top=90, bottom=90)
                 p = cell.paragraphs[0]
                 for run in p.runs:
@@ -176,7 +188,7 @@ def export_excel(coded_data_list, out_path):
     header_font = Font(name="微軟正黑體", size=11, bold=True, color="FFFFFF")
     header_fill = PatternFill(start_color="1F4E79", end_color="1F4E79", fill_type="solid")
     alt_fill = PatternFill(start_color="F2F2F2", end_color="F2F2F2", fill_type="solid")
-    review_fill = PatternFill(start_color=REVIEW_FILL_HEX, end_color=REVIEW_FILL_HEX, fill_type="solid")
+    fills = {h: PatternFill(start_color=h, end_color=h, fill_type="solid") for h in (REVIEW_FILL_HEX, AGENT_FILL_HEX)}
     center_align = Alignment(horizontal="center", vertical="center", wrap_text=True)
     left_align = Alignment(horizontal="left", vertical="center", wrap_text=True)
     thin_border = Border(
@@ -208,7 +220,7 @@ def export_excel(coded_data_list, out_path):
         for r_idx, row_item in enumerate(block["rows"]):
             var_name = row_item["variable"]
             row_vals = [b_name, var_name]
-            review_cols = set()
+            review_cols = {}
 
             for v_idx, cdata in enumerate(coded_data_list):
                 # Find matching variable in this cdata
@@ -220,8 +232,8 @@ def export_excel(coded_data_list, out_path):
                             if item["variable"] == var_name:
                                 val = item["code"]
                                 reason = reason_with_review(item)
-                                if item.get("review"):
-                                    review_cols.add(3 + v_idx * 2)
+                                if code_fill_hex(item):
+                                    review_cols[3 + v_idx * 2] = code_fill_hex(item)
                                 break
                 row_vals.extend([val, reason])
 
@@ -232,7 +244,7 @@ def export_excel(coded_data_list, out_path):
                 cell.font = Font(name="微軟正黑體", size=10)
                 cell.border = thin_border
                 if c_idx in review_cols:
-                    cell.fill = review_fill
+                    cell.fill = fills[review_cols[c_idx]]
                 elif cur_row % 2 == 1:
                     cell.fill = alt_fill
                 if c_idx in [1, 2] or (c_idx >= 3 and c_idx % 2 == 1):
@@ -264,7 +276,7 @@ def export_csv(coded_data_list, out_path):
         for item in blk["rows"]:
             all_vars.append(f"{blk['block']}_{item['variable']}")
 
-    headers = ["Video_ID", "Title", "Platform", "Duration_Sec", "Publish_Year", "Source"] + all_vars + ["Needs_Review"]
+    headers = ["Video_ID", "Title", "Platform", "Duration_Sec", "Publish_Year", "Source"] + all_vars + ["Needs_Review", "Agent_Coded"]
 
     with open(out_path, "w", newline="", encoding="utf-8-sig") as f:
         writer = csv.writer(f)
@@ -283,6 +295,7 @@ def export_csv(coded_data_list, out_path):
                 for item in blk["rows"]:
                     row.append(item["code"])
             row.append("；".join(cdata.get("review_items", [])))
+            row.append("；".join(cdata.get("agent_items", [])))
             writer.writerow(row)
 
     print(f"[Exporter] CSV report generated: {out_path}")

@@ -33,23 +33,28 @@
 
 ## 🏗️ 系統處理架構
 
+分工：**腳本擷取證據並檢查格式 → Agent 看證據判斷 → 研究者最後確認 → 與人工編碼比對**。
+
 ```mermaid
 flowchart TD
-    A[輸入: 影片網址 / CSV 清單] --> B[串流探測 probe_stream.py]
-    B --> C[媒體擷取 media_extractor.py]
-    C -->|視訊軌道| D[關鍵影格抽樣]
-    C -->|音訊軌道| E[轉碼 16kHz WAV]
-    D --> F[視覺分析 vision_analyzer.py<br>人臉/手部/構圖檢測]
-    E --> G[語音辨識 transcriber.py<br>Faster-Whisper & 意圖標記]
-    F --> H[編碼推論引擎 ipa_coder.py<br>整合 schema_parser.py]
+    P[環境檢查 pipeline.py --check] --> A[輸入: 影片網址 / CSV 清單]
+    A --> B[串流探測 probe_stream.py]
+    B --> C[媒體擷取 media_extractor.py<br>快取影片、音訊、影格、影格總覽]
+    C --> F[視覺分析 vision_analyzer.py<br>每格人臉數、膚色比例]
+    C --> G[語音辨識 transcriber.py<br>逐字稿與教學線索]
+    F --> H[規則式編碼 ipa_coder.py]
     G --> H
-    H --> I[報告匯出 exporter.py<br>Word / Excel / CSV]
-    H --> J[品質抽驗 validator.py<br>6 大一致性規則檢核]
+    H --> E[證據 evidence.json<br>覆核表 review.json]
+    E --> R[Agent 覆核<br>看影格與逐字稿填 decision]
+    R --> AP[review.py apply<br>檢查選項後寫回]
+    AP --> I[報告 Word / Excel / CSV]
+    AP --> J[一致性抽驗 validator.py<br>7 項規則含選項檢核]
+    I --> EV[evaluate.py<br>與人工編碼比對 kappa]
 ```
 
 ---
 
-## 📋 編碼架構標準（9 大區塊與 28 個變項）
+## 📋 編碼架構標準（9 大區塊與 30 個變項）
 
 | 維度區塊 | 特徵變項名稱 | 編碼類別與取值規範 |
 | :--- | :--- | :--- |
@@ -66,6 +71,12 @@ flowchart TD
 ---
 
 ## 🚀 快速上手 (Quick Start)
+
+### 0. 檢查環境與編碼表
+
+```bash
+python scripts/pipeline.py --check --schema "templates/schema_framework1.md"
+```
 
 ### 1. 安裝環境與相依套件
 
@@ -116,9 +127,49 @@ python scripts/pipeline.py \
 
 ---
 
+### 4. Agent 覆核與套用
+
+每支影片會產生 `<ID>_review.json`（需判定的變項與允許值）、`<ID>_evidence.json`（完整逐字稿、每格偵測數據）
+與 `scratch/<ID>/contact_sheet.jpg`（影格總覽）。Agent 或研究者依 [`references/agent_review.md`](references/agent_review.md)
+填好 `decision` 後：
+
+```bash
+python scripts/review.py apply --outdir output     # 檢查選項、寫回、重新匯出報告與總表
+python scripts/review.py status --outdir output    # 查看各影片覆核進度
+```
+
+不在編碼表選項內或缺理由的決定不會寫入，會列出錯誤（結束碼 1），修正後重跑即可。
+
+### 5. 與人工編碼比對（評估正確率）
+
+```bash
+python scripts/evaluate.py template --system output/IPA_Batch_Summary.csv --out gold.csv   # 產生空白人工編碼表
+python scripts/evaluate.py compare --system output/IPA_Batch_Summary.csv --gold gold.csv --out eval_report.csv
+```
+
+輸出逐變項一致率、Cohen's kappa 與不一致清單。系統為「待人工判定」的格子另計，不納入一致率。
+
+### 常用參數
+
+| 參數 | 說明 |
+| :--- | :--- |
+| `--check` | 只檢查環境與編碼表（套件、yt-dlp、FFmpeg、人臉偵測器、編碼表變項） |
+| `--resume` | 批次時略過已有 `<ID>_coded.json` 的影片，中斷後可接續 |
+| `--force` | 忽略快取，重新下載、抽影格與轉錄 |
+| `--whisper-model` | 語音模型，預設 `small`，可改 `medium`／`large-v3` |
+| `--no-validate` | 略過一致性抽驗 |
+
+### 測試
+
+```bash
+python -m unittest discover -s tests   # 離線執行，不下載影片、不載入 Whisper
+```
+
+---
+
 ## 🔍 一致性抽驗機制 (Consistency Check)
 
-本工作流內建 6 項一致性檢核規則，預設開啟（`--no-validate` 可關閉），結果另存為 `<ID>_validation.json`：
+本工作流內建 7 項一致性檢核規則，預設開啟（`--no-validate` 可關閉），結果另存為 `<ID>_validation.json`：
 
 1. **`V_RULE_01` 臉部可見一致性**：影格偵測之臉部出現比例若大於 15%，`臉部可見` 必須為 `1`；反之為 `0`（與編碼器共用同一門檻；偵測不可用時略過）。
 2. **`V_RULE_02` 教學提問一致性**：逐字稿若偵測出提問詞或問號，`提問` 必須為 `1`；反之為 `0`。
@@ -126,6 +177,7 @@ python scripts/pipeline.py \
 4. **`V_RULE_04` 具身邏輯一致性**：若為局部手部操作，`人類外觀程度` 必須為 `低` 且 `臉部可見` 為 `0`。
 5. **`V_RULE_05` 專家角色功能連貫**：若判定為 `expert`，必須具備 `知識講解 == 1`。
 6. **`V_RULE_06` 詮釋資料完整性**：長度大於 0，標題與 ID 不可空白。
+7. **`V_RULE_07` 編碼值符合編碼表**：每個編碼值都必須是編碼表列出的選項（或「其他 說明」、「待人工判定」），擋下拼錯或手動改錯的值。
 
 > ⚠️ 這些規則使用的偵測數據與編碼器相同，只能抓出程式錯誤或手動修改後的矛盾。「一致性通過率」**不是**編碼正確率，也不能當作評分者間信度報告。
 
@@ -143,12 +195,13 @@ python scripts/pipeline.py \
 ```text
 ============================================================
 【一致性抽驗報告】Video ID: V038 - 01_自然6下單元一活動1_1_認識槓桿
-抽驗結果: [PASS]　一致性通過率: 100.0%　通過項數: 6 / 6　略過: 0
+抽驗結果: [PASS]　一致性通過率: 100.0%　通過項數: 7 / 7　略過: 0
 說明: 本抽驗僅檢查編碼與系統偵測結果是否一致，不代表編碼正確率；請搭配人工覆核清單。
 ------------------------------------------------------------
  ✅ [V_RULE_01] 視覺擬人化 - 臉部可見: PASS
  ...
  ✅ [V_RULE_06] 詮釋資料完整性: PASS
+ ✅ [V_RULE_07] 編碼值符合編碼表選項: PASS
 ------------------------------------------------------------
 ⚠️  需人工覆核 9 項: 教學者呈現形式、人類外觀程度、身體呈現、動作／手勢、視線／面向、語音類型、...
 ============================================================
@@ -160,25 +213,30 @@ python scripts/pipeline.py \
 
 ```text
 .
-├── README.md               # 專案中文說明文件
-├── SKILL.md                # Antigravity Skill 規範主檔
-├── requirements.txt        # Python 相依清單
-├── LICENSE                 # MIT 授權條款
+├── README.md
+├── SKILL.md                 # Agent 操作流程（Skill 主檔）
+├── requirements.txt
 ├── scripts/
-│   ├── pipeline.py         # 主控制器 (CLI 進入點)
-│   ├── probe_stream.py     # 串流探測與元數據擷取
-│   ├── media_extractor.py  # 影音分離下載與關鍵影格抽樣
-│   ├── transcriber.py      # Whisper 語音辨識與教學意圖分析
-│   ├── vision_analyzer.py  # 影格人臉偵測與視覺特徵分析
-│   ├── schema_parser.py    # 編碼表解析器 (.docx / .md)
-│   ├── ipa_coder.py        # 多模態編碼推論核心
-│   ├── exporter.py         # Word / Excel / CSV 報告生成器
-│   └── validator.py        # 自動抽驗與稽核模組
+│   ├── pipeline.py          # 主控制器：--check／編碼／證據／覆核表
+│   ├── preflight.py         # 環境與編碼表檢查
+│   ├── probe_stream.py      # 串流探測與詮釋資料
+│   ├── media_extractor.py   # 下載、音訊、影格、影格總覽（含快取）
+│   ├── transcriber.py       # Whisper 語音辨識與教學線索
+│   ├── vision_analyzer.py   # 人臉偵測（Apple Vision／OpenCV）與膚色分析
+│   ├── schema_parser.py     # 編碼表解析與選項檢核
+│   ├── ipa_coder.py         # 規則式編碼
+│   ├── review.py            # Agent／人工覆核：status、apply
+│   ├── validator.py         # 7 項一致性抽驗
+│   ├── exporter.py          # Word／Excel／CSV
+│   └── evaluate.py          # 與人工編碼比對（一致率、kappa）
+├── references/
+│   ├── coding_rules.md      # 變項操作型定義與抽驗規則
+│   └── agent_review.md      # Agent 覆核規則
 ├── templates/
-│   ├── schema_framework1.md # 預設 IPA 編碼架構標準
-│   └── sample_input.csv    # 批次處理範例輸入檔
-└── references/
-    └── coding_rules.md     # 28 項維度操作型定義與判準手冊
+│   ├── schema_framework1.md # 預設編碼架構
+│   └── sample_input.csv     # 批次範例
+└── tests/
+    └── test_ipa.py          # 離線單元測試
 ```
 
 ---

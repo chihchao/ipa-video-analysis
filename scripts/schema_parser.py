@@ -86,10 +86,73 @@ DEFAULT_SCHEMA = [
 ]
 
 
+PENDING_CODE = "待人工判定"
+
+
+def parse_options(options):
+    """
+    Interprets a schema's 編碼方式 text into a rule for valid codes:
+      binary      0/1
+      numeric     秒、秒數
+      year        年份／不明
+      id          V001…、固定流水號
+      text        文字、文字描述（任何文字）
+      open        類別＋不明（任何非空類別）
+      categorical 以「／」分隔的選項；若含「其他」，亦接受「其他 說明」
+    """
+    o = (options or "").strip()
+    if o.replace(" ", "") in ("0/1", "0／1"):
+        return {"type": "binary", "choices": ["0", "1"]}
+    if o in ("秒", "秒數") or o.startswith("秒"):
+        return {"type": "numeric", "choices": []}
+    if o.startswith("年份"):
+        return {"type": "year", "choices": ["不明"]}
+    if o.startswith("V0") or "流水號" in o:
+        return {"type": "id", "choices": []}
+    if o.startswith("文字"):
+        return {"type": "text", "choices": []}
+    if "類別" in o:
+        return {"type": "open", "choices": ["不明"]}
+    choices = [c.strip() for c in o.replace("/", "／").split("／") if c.strip()]
+    if not choices:
+        return {"type": "text", "choices": []}
+    return {"type": "categorical", "choices": choices}
+
+
+def check_code(code, options):
+    """Returns (ok, message). PENDING_CODE is accepted here; callers count it separately."""
+    code = str(code).strip()
+    if code == PENDING_CODE:
+        return True, "待人工判定"
+    rule = parse_options(options)
+    t = rule["type"]
+    if t == "binary":
+        ok = code in ("0", "1")
+    elif t == "numeric":
+        try:
+            ok = float(code) >= 0
+        except ValueError:
+            ok = False
+    elif t == "year":
+        ok = code == "不明" or (code.isdigit() and len(code) == 4)
+    elif t in ("id", "open"):
+        ok = bool(code)
+    elif t == "text":
+        ok = True
+    else:
+        ok = code in rule["choices"] or ("其他" in rule["choices"] and code.startswith("其他"))
+    if ok:
+        return True, ""
+    allowed = "／".join(rule["choices"]) if rule["choices"] else t
+    return False, f"「{code}」不在允許值內（{allowed}）"
+
+
 def load_schema(schema_path=None):
-    """Loads coding schema from file or returns default."""
-    if not schema_path or not os.path.exists(schema_path):
+    """Loads coding schema from file or returns default. A given path that does not exist is an error."""
+    if not schema_path:
         return DEFAULT_SCHEMA
+    if not os.path.exists(schema_path):
+        raise FileNotFoundError(f"找不到編碼表：{schema_path}")
 
     ext = os.path.splitext(schema_path)[1].lower()
 
@@ -149,7 +212,7 @@ def load_schema(schema_path=None):
         if blocks:
             return blocks
 
-    return DEFAULT_SCHEMA
+    raise ValueError(f"無法從 {schema_path} 解析出編碼表（需為 .docx 表格或 .md 表格，欄位：區塊／變項／編碼方式／備註）")
 
 
 if __name__ == "__main__":

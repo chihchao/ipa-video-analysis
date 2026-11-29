@@ -9,6 +9,7 @@ validator.py - Automated post-coding consistency check (抽驗機制).
 """
 
 from vision_analyzer import FACE_RATIO_THRESHOLD
+from schema_parser import check_code, PENDING_CODE
 
 DISCLAIMER = "本抽驗僅檢查編碼與系統偵測結果是否一致，不代表編碼正確率；請搭配人工覆核清單。"
 
@@ -24,9 +25,11 @@ def validate_coding(coded_data, audio_info, visual_info):
     Returns a report with per-rule results, consistency rate and the manual-review list.
     """
     vars_map = {}
+    all_rows = []
     for blk in coded_data["encoded_blocks"]:
         for row in blk["rows"]:
             vars_map[row["variable"]] = str(row["code"]).strip()
+            all_rows.append(row)
 
     checks = []
 
@@ -72,7 +75,7 @@ def validate_coding(coded_data, audio_info, visual_info):
         ok = (appear_val == "低" and face_val == "0")
         detail = f"局部手部操作，外觀程度應為低且無臉部（實測: 外觀={appear_val}, 臉部={face_val}）"
     elif appear_val == "高":
-        ok = any(k in body_val for k in ("上半身", "全身", "頭像"))
+        ok = body_val == PENDING_CODE or any(k in body_val for k in ("上半身", "全身", "頭像"))
         detail = f"高度人類外觀，身體呈現應為頭像／上半身／全身（實測: {body_val}）"
     else:
         ok = True
@@ -102,6 +105,15 @@ def validate_coding(coded_data, audio_info, visual_info):
                          "；".join(problems) if problems else
                          f"長度 {coded_data.get('duration')} 秒，標題與 ID 皆已填寫"))
 
+    # V_RULE_07: Every code must be an allowed value of the coding schema
+    invalid = []
+    for row in all_rows:
+        ok, msg = check_code(row["code"], row.get("options", ""))
+        if not ok:
+            invalid.append(f"{row['variable']}：{msg}")
+    checks.append(_check("V_RULE_07", "編碼值符合編碼表選項", not invalid,
+                         "；".join(invalid) if invalid else f"{len(all_rows)} 個變項皆為允許值或「待人工判定」"))
+
     evaluated = [c for c in checks if c["passed"] is not None]
     passed_count = sum(1 for c in evaluated if c["passed"])
     total = len(evaluated)
@@ -116,7 +128,9 @@ def validate_coding(coded_data, audio_info, visual_info):
         overall = "FAIL"
 
     review_items = coded_data.get("review_items", [])
+    pending_items = [r["variable"] for r in all_rows if str(r["code"]).strip() == PENDING_CODE]
     return {
+        "pending_items": pending_items,
         "video_id": coded_data["video_id"],
         "title": coded_data["title"],
         "overall_status": overall,
@@ -141,6 +155,9 @@ def print_validation_report(report):
         print(f" {icons[c['status']]} [{c['rule_id']}] {c['dimension']}: {c['status']}")
         print(f"    細節: {c['detail']}")
     print("-" * 60)
+    pend = report.get("pending_items", [])
+    if pend:
+        print(f"✍️  待人工判定 {len(pend)} 項（匯入統計前必須補填）: " + "、".join(pend))
     items = report.get("review_items", [])
     if items:
         print(f"⚠️  需人工覆核 {len(items)} 項: " + "、".join(items))
