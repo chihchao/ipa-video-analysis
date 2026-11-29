@@ -10,6 +10,7 @@ vision_analyzer.py - Analyze keyframe images for face detection, body presence, 
 import os
 import sys
 import json
+import hashlib
 import shutil
 import tempfile
 import subprocess
@@ -46,16 +47,42 @@ if let data = try? JSONSerialization.data(withJSONObject: results, options: []),
 """
 
 
+def _compiled_face_detector():
+    """Compiles the Swift detector once into a per-user cache and returns the binary path (or None)."""
+    if not shutil.which("swiftc"):
+        return None
+    digest = hashlib.sha1(SWIFT_FACE_DETECT.encode("utf-8")).hexdigest()[:12]
+    cache_dir = os.path.join(os.path.expanduser("~"), "Library", "Caches", "ipa-video-analysis")
+    binary = os.path.join(cache_dir, f"detect_faces_{digest}")
+    if os.path.exists(binary):
+        return binary
+    os.makedirs(cache_dir, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="ipa_vision_") as tmp:
+        src = os.path.join(tmp, "detect_faces.swift")
+        with open(src, "w", encoding="utf-8") as f:
+            f.write(SWIFT_FACE_DETECT)
+        p = subprocess.run(["swiftc", "-O", "-module-cache-path", os.path.join(tmp, "mc"), src, "-o", binary + ".tmp"],
+                           capture_output=True, text=True)
+    if p.returncode != 0:
+        return None
+    os.replace(binary + ".tmp", binary)
+    return binary
+
+
 def run_apple_vision_face_detect(frames_dir):
     """Uses macOS native Vision framework to detect faces. Returns dict or None if unavailable."""
     if sys.platform != "darwin" or not shutil.which("swift"):
         return None
-    with tempfile.TemporaryDirectory(prefix="ipa_vision_") as tmp:
-        swift_path = os.path.join(tmp, "detect_faces.swift")
-        with open(swift_path, "w", encoding="utf-8") as f:
-            f.write(SWIFT_FACE_DETECT)
-        cmd = ["swift", "-module-cache-path", os.path.join(tmp, "swift-cache"), swift_path, frames_dir]
-        p = subprocess.run(cmd, capture_output=True, text=True)
+    binary = _compiled_face_detector()
+    if binary:
+        p = subprocess.run([binary, frames_dir], capture_output=True, text=True)
+    else:
+        with tempfile.TemporaryDirectory(prefix="ipa_vision_") as tmp:
+            swift_path = os.path.join(tmp, "detect_faces.swift")
+            with open(swift_path, "w", encoding="utf-8") as f:
+                f.write(SWIFT_FACE_DETECT)
+            cmd = ["swift", "-module-cache-path", os.path.join(tmp, "swift-cache"), swift_path, frames_dir]
+            p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode == 0 and p.stdout.strip():
         try:
             return json.loads(p.stdout.strip().splitlines()[-1])
@@ -152,6 +179,7 @@ def analyze_visual_features(frames_dir):
 
     # 2. Skin and composition analysis
     skin_ratios = [analyze_skin_tone_and_composition(os.path.join(frames_dir, f))["skin_ratio"] for f in frames]
+    skin_map = {f: round(r, 3) for f, r in zip(frames, skin_ratios)}
     avg_skin_ratio = float(np.mean(skin_ratios)) if skin_ratios else 0.0
     max_skin_ratio = float(np.max(skin_ratios)) if skin_ratios else 0.0
 
@@ -166,9 +194,9 @@ def analyze_visual_features(frames_dir):
         face_visible = 1
         human_appearance = "高"
         expression = "明顯"
-        body_pres = "上半身／全身"
+        body_pres = "待人工判定"   # 人臉框無法區分頭像、上半身與全身
         gestures = "教學指示性"
-        gaze = "鏡頭／教材混合"
+        gaze = "混合"
         presenter_form = "真人"  # 也可能是 3D 角色，由編碼器依線索再修正
     elif detection_ok and max_skin_ratio > HAND_SKIN_THRESHOLD:
         # 人臉很少出現（未達門檻）但有明顯膚色區域 → 局部手部實物操作（Disembodied hands）
@@ -207,7 +235,8 @@ def analyze_visual_features(frames_dir):
         "gestures": gestures,
         "gaze_orientation": gaze,
         "heuristic_fields": heuristic_fields,
-        "face_map": face_map
+        "face_map": face_map,
+        "skin_map": skin_map
     }
 
 

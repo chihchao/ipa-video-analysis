@@ -12,6 +12,14 @@ ANIMATION_TITLE_KEYWORDS = ["動畫", "卡通", "3D", "2D", "動態角色"]
 PENDING = "待人工判定"  # 系統無法判定、必須由研究者填寫的編碼值（不屬於任何編碼類別）
 PROVISIONAL_NOTES = ("provisional", "後判定")
 
+# 本引擎有自動判定規則的變項名稱（編碼表中其他名稱會被標為「無自動判定規則」）
+KNOWN_VARIABLES = {
+    "Video ID", "來源", "發布年份", "影片長度", "教學者呈現形式", "人類外觀程度", "臉部可見", "表情",
+    "身體呈現", "動作／手勢", "視線／面向", "語音類型", "語調", "情緒表現", "主要角色", "知識講解", "提問",
+    "思考示範", "注意引導", "鼓勵／情感支持", "對話式語言", "直接稱呼學習者", "禮貌／鼓勵語句",
+    "性別呈現", "年齡組別", "服裝", "擬人化程度", "主要角色定位", "新出現特徵", "判定困難／備忘",
+}
+
 
 def _ex(cues, key):
     """Returns the first example sentence for a cue, or an empty string."""
@@ -83,7 +91,7 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
     else:
         main_role = "mixed"
 
-    face_code = "不明" if face_visible is None else str(face_visible)
+    face_code = PENDING if face_visible is None else str(face_visible)
     face_known = face_visible is not None
 
     encoded_blocks = []
@@ -159,7 +167,8 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
 
             elif var_name == "身體呈現":
                 code_val = visual_info.get("body_presentation", "其他")
-                reason = f"依人臉與膚色統計推定為「{code_val}」。"
+                reason = ("影格中有人臉，但人臉框無法區分頭像、上半身與全身。" if code_val == PENDING
+                          else f"依人臉與膚色統計推定為「{code_val}」。")
                 if code_val != "其他 不適用" or not face_known:
                     review_note = "系統未偵測身體範圍，無法區分頭像、上半身與全身。"
 
@@ -290,9 +299,11 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
 
             row = {
                 "variable": var_name,
+                "options": var_def.get("options", ""),
                 "code": code_val,
                 "reason": reason,
                 "review": bool(review_note),
+                "source": "pending" if code_val == PENDING else "rule",
                 "review_note": review_note
             }
             if review_note:
