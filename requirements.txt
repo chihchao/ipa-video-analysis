@@ -5,3 +5,6 @@ openpyxl>=3.1.0
 pandas>=2.0.0
 Pillow>=10.0.0
 numpy>=1.24.0
+opencc-python-reimplemented>=0.1.7
+# 選用：非 macOS 環境的人臉偵測備援
+# opencv-python>=4.8

@@ -18,15 +18,16 @@
    * 自動擷取影片發布年份、時長、提供者身分與最高解析度視訊。
 2. **多模態影音深度感知 (Multimodal Perception)**：
    * **聽覺軌道**：整合 `faster-whisper`，生成次秒級時間戳記逐字稿，自動校正為台灣正體中文，並智慧偵測「教學提問」、「注意引導」、「知識定義」、「思考示範」與「對話式語言」。
-   * **視覺軌道**：整合 Apple Vision 人臉檢測與 OpenCV/PIL 膚色構圖分析，客觀判斷臉部可見性、身體呈現範圍（全身／上半身／局部手部實物操作／純簡報）。
+   * **視覺軌道**：整合 Apple Vision 人臉檢測（非 macOS 可用 OpenCV 備援）與 PIL 膚色構圖分析，判斷臉部可見性，並推定身體呈現範圍（真人出鏡／局部手部實物操作／純簡報）。
 3. **靈活的編碼表對應 (Codebook Flexibility)**：
    * 支援讀取研究團隊自訂之 Word (`.docx`)、Markdown (`.md`) 編碼表，或直接套用內建的 **9 大區塊、28 個客觀特徵變項**。
 4. **學術級多格式匯出 (Multi-format Academic Export)**：
    * **Word (`.docx`)**：自訂主題色彩、斑馬紋交錯底色表格、重點時間軸逐字稿對照與詳實佐證理由。
    * **Excel (`.xlsx`)**：多支影片橫向比對總表，方便團隊進行交叉編碼檢視。
    * **CSV (`.csv`)**：扁平化結構矩陣，可直接匯入 SPSS、R 或 Python 執行量化統計分析。
-5. **自動化品質抽驗機制 (Automated Validation & QA)**：
-   * 編碼完成後自動比對「底層偵測事實」與「編碼值」，執行 6 大跨模態邏輯檢核，產出可信度評分與稽核報告。
+5. **一致性抽驗與人工覆核標記 (Consistency Check & Review Flags)**：
+   * 編碼完成後執行 6 項一致性檢核，並把系統推定或無法判定的變項標為「需人工覆核」。
+   * ⚠️ 本工具為**規則式初步編碼**（關鍵詞比對＋人臉／膚色統計），不是視覺語言模型；研究使用時仍需人工編碼與信度檢驗。
 
 ---
 
@@ -93,8 +94,7 @@ python scripts/pipeline.py \
   --id "V038" \
   --schema "templates/schema_framework1.md" \
   --outdir "output" \
-  --format docx,xlsx,csv \
-  --validate
+  --format docx,xlsx,csv
 ```
 
 ### 3. 批次處理影片清單 (讀取 CSV)
@@ -105,8 +105,7 @@ python scripts/pipeline.py \
 python scripts/pipeline.py \
   --input-csv "templates/sample_input.csv" \
   --outdir "output" \
-  --format all \
-  --validate
+  --format all
 ```
 
 批次執行完成後，除了各支影片專屬的 Word 報告外，系統會自動在輸出目錄生成跨影片彙整總表：
@@ -115,29 +114,39 @@ python scripts/pipeline.py \
 
 ---
 
-## 🔍 自動化抽驗機制 (Quality Assurance)
+## 🔍 一致性抽驗機制 (Consistency Check)
 
-本工作流內建 6 項跨模態客觀抽驗規則（Validation Rules），防止人工疲勞誤判或模型幻覺：
+本工作流內建 6 項一致性檢核規則，預設開啟（`--no-validate` 可關閉），結果另存為 `<ID>_validation.json`：
 
-1. **`V_RULE_01` 臉部可見一致性**：影格偵測之臉部出現比例若大於 15%，`臉部可見` 必須為 `1`；反之為 `0`。
+1. **`V_RULE_01` 臉部可見一致性**：影格偵測之臉部出現比例若大於 15%，`臉部可見` 必須為 `1`；反之為 `0`（與編碼器共用同一門檻；偵測不可用時略過）。
 2. **`V_RULE_02` 教學提問一致性**：逐字稿若偵測出提問詞或問號，`提問` 必須為 `1`；反之為 `0`。
 3. **`V_RULE_03` 語音類型一致性**：音訊有連續語音時，`語音類型` 不得誤判為 `無語音`。
 4. **`V_RULE_04` 具身邏輯一致性**：若為局部手部操作，`人類外觀程度` 必須為 `低` 且 `臉部可見` 為 `0`。
 5. **`V_RULE_05` 專家角色功能連貫**：若判定為 `expert`，必須具備 `知識講解 == 1`。
 6. **`V_RULE_06` 詮釋資料完整性**：長度大於 0，標題與 ID 不可空白。
 
-執行時會在終端機即時呈現抽驗報告：
+> ⚠️ 這些規則使用的偵測數據與編碼器相同，只能抓出程式錯誤或手動修改後的矛盾。「一致性通過率」**不是**編碼正確率，也不能當作評分者間信度報告。
+
+### 人工覆核標記
+
+凡是系統只能依畫面型態套用預設值（表情、身體呈現、手勢、視線、呈現形式）、根本無法判定（性別、年齡、服裝、真人或合成語音），或編碼架構標為 `provisional`／`後判定` 的變項，都會：
+* 在 Word／Excel 以黃底標示，並在理由欄附上「⚠ 需人工覆核」說明；
+* 列入 CSV 的 `Needs_Review` 欄與「判定困難／備忘」；
+* 顯示在終端機抽驗報告的最後。
+
+執行時終端機會顯示類似以下的報告：
 
 ```text
 ============================================================
-【抽驗核對報告】Video ID: V038 - 01_自然6下單元一活動1_1_認識槓桿
-抽驗結果狀態: [PASS]　可信度評分: 100.0%　通過項數: 5 / 5
+【一致性抽驗報告】Video ID: V038 - 01_自然6下單元一活動1_1_認識槓桿
+抽驗結果: [PASS]　一致性通過率: 100.0%　通過項數: 6 / 6　略過: 0
+說明: 本抽驗僅檢查編碼與系統偵測結果是否一致，不代表編碼正確率；請搭配人工覆核清單。
 ------------------------------------------------------------
- ✅ [V_RULE_01] 視覺擬人化 - 臉部可見: PASS (編碼值: 0，檢測值: 臉部影格比例 0.0%)
- ✅ [V_RULE_02] 角色功能 - 提問: PASS (編碼值: 1，逐字稿問句偵測數: 2 處)
- ✅ [V_RULE_03] 聽覺擬人化 - 語音類型: PASS (編碼值: 真人，音訊轉錄句數: 19 句)
- ✅ [V_RULE_04] 視覺具身性邏輯連貫性: PASS (局部手部操作示範，外觀程度為低且無臉部)
- ✅ [V_RULE_05] 主要角色與功能配置連貫性: PASS (專家型角色具備知識講解)
+ ✅ [V_RULE_01] 視覺擬人化 - 臉部可見: PASS
+ ...
+ ✅ [V_RULE_06] 詮釋資料完整性: PASS
+------------------------------------------------------------
+⚠️  需人工覆核 9 項: 教學者呈現形式、人類外觀程度、身體呈現、動作／手勢、視線／面向、語音類型、...
 ============================================================
 ```
 
@@ -170,9 +179,17 @@ python scripts/pipeline.py \
 
 ---
 
-## 🤖 在 Google Antigravity 中作為 Skill 使用
+## 🤖 作為 Agent Skill 使用
 
-本專案原生相容於 Google Antigravity / Agentic Assistant。只要將本資料夾放置於專案的 `.agents/skills/ipa-video-analysis` 或全域 `~/.gemini/config/skills/`，AI Agent 即會自動發現本能力。
+本資料夾符合 Agent Skill 格式（`SKILL.md`），放到代理程式的 skills 資料夾即可被自動發現：
+* **Claude Code**：`~/.claude/skills/ipa-video-analysis/`（全域）或專案內 `.claude/skills/ipa-video-analysis/`
+* **Google Antigravity**：專案內 `.agents/skills/ipa-video-analysis/` 或全域 `~/.gemini/config/skills/`
+
+`SKILL.md` 的指令以 `<SKILL_DIR>` 代表此資料夾路徑。
+
+### 環境需求
+* 人臉偵測：macOS 使用 Apple Vision（需 Xcode Command Line Tools 的 `swift`）；其他系統可 `pip install opencv-python` 作為備援。
+* 需安裝 `yt-dlp`；簡轉臺灣正體使用 OpenCC（已列入 `requirements.txt`）。
 
 ### 對話觸發語句範例：
 * 「請分析這支 YouTube 影片的教學代理人特徵：`https://www.youtube.com/watch?v=...`」

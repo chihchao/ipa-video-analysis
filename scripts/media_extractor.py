@@ -7,6 +7,7 @@ media_extractor.py - Download media streams and extract 16kHz WAV and keyframe i
 import os
 import subprocess
 import json
+import re
 
 def get_ffmpeg_path():
     try:
@@ -18,6 +19,12 @@ def get_ffmpeg_path():
         if p.returncode == 0:
             return p.stdout.strip()
         raise RuntimeError("FFmpeg executable not found! Please install imageio-ffmpeg or ffmpeg.")
+
+
+def has_video_stream(ffmpeg, path):
+    """Returns True if the media file contains a video stream (ffmpeg -i prints stream info to stderr)."""
+    p = subprocess.run([ffmpeg, "-hide_banner", "-i", path], capture_output=True, text=True)
+    return re.search(r"Stream #\S+.*: Video:", p.stderr) is not None
 
 
 def extract_media(video_info, output_dir, num_frames=16, frame_interval=None):
@@ -42,16 +49,25 @@ def extract_media(video_info, output_dir, num_frames=16, frame_interval=None):
     if "youtube.com" in stream_url or "youtu.be" in stream_url:
         extra_args = ["--extractor-args", "youtube:player_client=android"]
 
-    # Download video + audio using yt-dlp
-    # Download lower-res video if available (e.g. 360p-720p) to speed up keyframe sampling
+    # Download video + audio using yt-dlp (<=720p to speed up keyframe sampling).
+    # HLS/DASH sources (e.g. Vimeo) often split video and audio, so prefer separate
+    # streams merged by ffmpeg; never fall back to audio-only, which leaves no frames.
     print(f"[MediaExtractor] Downloading media from {stream_url} ...")
+    if os.path.exists(raw_video_path):
+        os.remove(raw_video_path)
     cmd = ["yt-dlp"] + extra_args + [
-        "-f", "b[height<=720]/ba/b",
+        "-f", "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
+        "--merge-output-format", "mp4",
+        "--ffmpeg-location", ffmpeg,
         "--no-playlist",
         stream_url,
         "-o", raw_video_path
     ]
-    subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    p = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"yt-dlp 下載失敗：{p.stderr.strip()[-500:]}")
+    if not has_video_stream(ffmpeg, raw_video_path):
+        raise RuntimeError("下載的檔案只有音訊、沒有視訊軌道，無法抽樣影格。")
 
     # 1. Extract audio to 16kHz mono WAV
     print(f"[MediaExtractor] Converting audio to 16kHz WAV: {wav_path} ...")
@@ -101,5 +117,5 @@ if __name__ == "__main__":
     from probe_stream import probe_video_url
     url = sys.argv[1] if len(sys.argv) > 1 else "https://player.vimeo.com/video/1038132481"
     info = probe_video_url(url)
-    out = extract_media(info, "/tmp/ipa_test", num_frames=8)
+    out = extract_media(info, os.path.join(os.getcwd(), "ipa_test"), num_frames=8)
     print("Extraction completed:", out)
