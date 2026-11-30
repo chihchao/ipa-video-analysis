@@ -8,6 +8,8 @@ ipa_coder.py - Rule-based multimodal inference engine mapping evidence to IPA co
 並彙整到「判定困難／備忘」，提醒研究者人工覆核。
 """
 
+from schema_parser import check_code
+
 ANIMATION_TITLE_KEYWORDS = ["動畫", "卡通", "3D", "2D", "動態角色"]
 PENDING = "待人工判定"  # 系統無法判定、必須由研究者填寫的編碼值（不屬於任何編碼類別）
 PROVISIONAL_NOTES = ("provisional", "後判定")
@@ -15,6 +17,8 @@ PROVISIONAL_NOTES = ("provisional", "後判定")
 # 依逐字稿語境判定的變項：關鍵詞只產生初判值與候選句，有語音時一律交由 Agent 讀完整逐字稿判定。
 TRANSCRIPT_VARIABLES = ("知識講解", "提問", "思考示範", "注意引導", "鼓勵／情感支持",
                         "對話式語言", "直接稱呼學習者", "禮貌／鼓勵語句")
+# 這些變項是 ID 或開放文字，不檢查選項
+FREE_TEXT_RULES = ("Video ID", "新出現特徵", "判定困難／備忘")
 TRANSCRIPT_REVIEW_NOTE = "關鍵詞初判；請 Agent 讀完整逐字稿，依操作型定義判定（候選句見 review.json）。"
 ROLE_REVIEW_NOTE = "依關鍵詞功能線索推定；請依 Agent 判定後的功能變項與整體語境覆核。"
 
@@ -109,30 +113,32 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
 
         for var_def in block_def["variables"]:
             var_name = var_def["name"]
+            # 內建規則名稱：同名、備註欄「規則：X」或對照檔（schema_parser.assign_rules）；None 表示沒有規則
+            rule = var_def["rule"] if "rule" in var_def else (var_name if var_name in KNOWN_VARIABLES else None)
             notes = var_def.get("notes", "")
             code_val = ""
             reason = ""
             review_note = ""
 
-            if var_name == "Video ID":
+            if rule == "Video ID":
                 code_val = assigned_id
                 reason = f"依編碼架構指派流水號 {assigned_id}；{platform} 內部 ID 為 {video_info.get('platform_id')}。"
 
-            elif var_name == "來源":
+            elif rule == "來源":
                 code_val = source_cat
                 reason = f"發布者／頻道為「{video_info.get('uploader')}」，依平台規則歸類為{source_cat}。"
 
-            elif var_name == "發布年份":
+            elif rule == "發布年份":
                 code_val = pub_year
                 reason = f"頁面或串流詮釋資料標示之年份為 {pub_year}。"
                 if pub_year in ("", "不明", None):
                     review_note = "詮釋資料未提供發布年份。"
 
-            elif var_name == "影片長度":
+            elif rule == "影片長度":
                 code_val = str(duration)
                 reason = f"播放器讀取媒體總長度為 {duration} 秒（編碼值單位：秒）。"
 
-            elif var_name == "教學者呈現形式":
+            elif rule == "教學者呈現形式":
                 code_val = presenter_form
                 if presenter_form == "真人":
                     reason = ("影格中偵測到人臉，推定為真人出鏡。" if face_visible == 1
@@ -146,7 +152,7 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                     reason = "影格未偵測到人臉或明顯膚色區域，推定以圖表、投影片或動畫圖層為主。"
                 review_note = "依人臉與膚色統計推定，無法區分真人、虛擬真人與動畫角色。"
 
-            elif var_name == "人類外觀程度":
+            elif rule == "人類外觀程度":
                 code_val = human_appearance
                 reason = {"高": "影格中經常出現人臉。",
                           "中": "影格中有臉部，且標題顯示為動畫／卡通角色，推定為簡化或卡通化造型。"
@@ -154,7 +160,7 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                 if "human_appearance" in heuristic_visual:
                     review_note = "依畫面型態推定。"
 
-            elif var_name == "臉部可見":
+            elif rule == "臉部可見":
                 code_val = face_code
                 if face_known:
                     reason = (f"共抽樣 {visual_info.get('total_frames', 0)} 張影格，含人臉影格比例 "
@@ -163,99 +169,99 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                     reason = f"人臉偵測未執行（{visual_info.get('face_detection_method')}）。"
                     review_note = "人臉偵測不可用，需人工判定。"
 
-            elif var_name == "表情":
+            elif rule == "表情":
                 code_val = visual_info.get("facial_expression", "無")
                 reason = ("畫面出現人臉，預設為「明顯」。" if code_val == "明顯"
                           else "未偵測到清晰人臉，無可觀察之面部表情。")
                 if code_val != "無" or not face_known:
                     review_note = "系統未分析表情變化，僅依是否有人臉套用預設值。"
 
-            elif var_name == "身體呈現":
+            elif rule == "身體呈現":
                 code_val = visual_info.get("body_presentation", "其他")
                 reason = ("影格中有人臉，但人臉框無法區分頭像、上半身與全身。" if code_val == PENDING
                           else f"依人臉與膚色統計推定為「{code_val}」。")
                 if code_val != "其他 不適用" or not face_known:
                     review_note = "系統未偵測身體範圍，無法區分頭像、上半身與全身。"
 
-            elif var_name == "動作／手勢":
+            elif rule == "動作／手勢":
                 code_val = visual_info.get("gestures", "無")
                 reason = ("畫面有人物或手部，預設為教學指示性手勢。" if code_val == "教學指示性"
                           else "畫面未見代理人人物或手部。")
                 if code_val != "無" or not face_known:
                     review_note = "系統未分析動作，僅依畫面型態套用預設值。"
 
-            elif var_name == "視線／面向":
+            elif rule == "視線／面向":
                 code_val = visual_info.get("gaze_orientation", "不明")
                 reason = f"依畫面型態推定為「{code_val}」。"
                 if code_val != "不明" or not face_known:
                     review_note = "系統未分析視線方向。"
 
-            elif var_name == "語音類型":
+            elif rule == "語音類型":
                 code_val = voice_type
                 reason = (f"音訊轉錄出 {len(audio_info.get('segments', []))} 句語音。" if has_audio
                           else "音訊未轉錄出任何語句。")
                 if has_audio:
                     review_note = "系統無法區分真人錄音與合成語音（TTS），預設為真人。"
 
-            elif var_name == "語調":
+            elif rule == "語調":
                 code_val = tone
                 reason = ("逐字稿含問句或多處對話式語句，推定為表達性。" if tone == "表達性"
                           else "逐字稿以陳述句為主，推定為中性。")
                 review_note = "由逐字稿文字推定，未分析實際聲學語調。"
 
-            elif var_name == "情緒表現":
+            elif rule == "情緒表現":
                 code_val = emotion
                 reason = {"明顯": f"逐字稿出現鼓勵語（例：「{_ex(cues, 'encouragement_examples')}」）。",
                           "弱": "有語音但未出現鼓勵／情緒詞。"}.get(emotion, "無語音。")
                 if has_audio:
                     review_note = "由關鍵詞推定，未分析聲音情緒。"
 
-            elif var_name == "主要角色":
+            elif rule == "主要角色":
                 code_val = main_role
                 reason = (f"依功能線索推定：思考示範={has_thought}、提問={has_question}、"
                           f"知識講解={has_exp}、直接稱呼={has_direct_addr}。")
                 if has_audio:
                     review_note = ROLE_REVIEW_NOTE
 
-            elif var_name == "知識講解":
+            elif rule == "知識講解":
                 code_val = str(has_exp)
                 if has_exp:
                     reason = f"逐字稿含定義／說明句型（例：「{_ex(cues, 'explanation_examples')}」）。"
                 else:
                     reason = "逐字稿未命中定義／說明句型。"
 
-            elif var_name == "提問":
+            elif rule == "提問":
                 code_val = str(has_question)
                 reason = (f"逐字稿含 {cues.get('question_count', 0)} 處問句（例：「{_ex(cues, 'question_examples')}」）。"
                           if has_question else "逐字稿未偵測到問句或疑問詞。")
 
-            elif var_name == "思考示範":
+            elif rule == "思考示範":
                 code_val = str(has_thought)
                 reason = (f"逐字稿含自我推理句型（例：「{_ex(cues, 'thought_examples')}」）。" if has_thought
                           else "逐字稿未命中思考示範句型。")
 
-            elif var_name == "注意引導":
+            elif rule == "注意引導":
                 code_val = str(has_attention)
                 reason = (f"逐字稿含注意引導語（例：「{_ex(cues, 'attention_examples')}」）。" if has_attention
                           else "逐字稿未命中注意引導語。")
                 review_note = "僅檢查口語，未分析畫面上的箭頭、框線等視覺標註；請一併查看影格總覽。"
 
-            elif var_name == "鼓勵／情感支持":
+            elif rule == "鼓勵／情感支持":
                 code_val = str(has_encourage)
                 reason = (f"逐字稿含鼓勵語（例：「{_ex(cues, 'encouragement_examples')}」）。" if has_encourage
                           else "逐字稿未命中鼓勵語。")
 
-            elif var_name == "對話式語言":
+            elif rule == "對話式語言":
                 code_val = str(has_conv)
                 reason = (f"逐字稿含對話式語法（例：「{_ex(cues, 'conversational_examples')}」）。" if has_conv
                           else "逐字稿未命中「我們」、「你看」等對話式語法。")
 
-            elif var_name == "直接稱呼學習者":
+            elif rule == "直接稱呼學習者":
                 code_val = str(has_direct_addr)
                 reason = (f"逐字稿含直接稱呼（例：「{_ex(cues, 'direct_address_examples')}」）。" if has_direct_addr
                           else "逐字稿未命中「同學們」、「小朋友」等稱呼。")
 
-            elif var_name == "禮貌／鼓勵語句":
+            elif rule == "禮貌／鼓勵語句":
                 code_val = str(has_polite)
                 if cues.get("has_politeness"):
                     reason = f"逐字稿含禮貌語（例：「{_ex(cues, 'politeness_examples')}」）。"
@@ -264,28 +270,28 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                 else:
                     reason = "逐字稿未命中禮貌語（「請」、「謝謝」、「歡迎」等）或鼓勵語。"
 
-            elif var_name in ("性別呈現", "年齡組別", "服裝"):
+            elif rule in ("性別呈現", "年齡組別", "服裝"):
                 if face_visible == 1 or face_visible is None:
                     code_val = PENDING
                     reason = ("影格中有人物，但系統未分析外觀屬性。" if face_visible == 1
                               else "人臉偵測不可用。")
                     review_note = f"「{var_name}」需人工觀看影片判定。"
                 else:
-                    code_val = "不明" if var_name != "服裝" else "其他 不適用"
+                    code_val = "不明" if rule != "服裝" else "其他 不適用"
                     reason = "影格未偵測到人臉，無外觀特徵可供判定。"
 
-            elif var_name == "擬人化程度":
+            elif rule == "擬人化程度":
                 code_val = human_appearance
                 reason = f"沿用「人類外觀程度」之推定值（{code_val}）。"
 
-            elif var_name == "主要角色定位":
+            elif rule == "主要角色定位":
                 code_val = {"expert-like": "expert", "mentor-like": "mentor",
                             "peer-motivator-like": "peer-motivator"}.get(main_role, "mixed")
                 reason = f"沿用「主要角色」之推定值（{main_role}）。"
                 if has_audio:
                     review_note = ROLE_REVIEW_NOTE
 
-            elif var_name == "新出現特徵":
+            elif rule == "新出現特徵":
                 if face_visible == 0 and max_skin > 0.2:
                     code_val = "（系統初步描述）局部真人手部實物操作"
                 elif is_animation:
@@ -297,22 +303,34 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                 reason = "依畫面型態產生的初步描述，非實際觀察到的新特徵。"
                 review_note = "開放紀錄需由研究者觀看影片後填寫。"
 
-            elif var_name == "判定困難／備忘":
+            elif rule == "判定困難／備忘":
                 # Filled after all other rows are coded (see below).
                 code_val = "__PENDING__"
 
             else:
-                reason = "本變項沒有對應的自動判定規則，需人工編碼。"
-                review_note = "無自動判定規則。"
+                code_val = PENDING
+                reason = "編碼表中的這個變項沒有對應的內建規則。"
+                review_note = ("無自動判定規則；請依編碼表的定義與選項判定。若它其實是既有變項改名，"
+                               "可用 --aliases 對照檔或在備註欄寫「規則：<內建變項名稱>」沿用規則。")
 
-            if var_name in TRANSCRIPT_VARIABLES and has_audio:
+            if rule in TRANSCRIPT_VARIABLES and has_audio:
                 review_note = TRANSCRIPT_REVIEW_NOTE + (f" {review_note}" if review_note else "")
+
+            # 編碼表選項改過時，規則算出的值可能不在新選項內：改為待人工判定並列入覆核
+            if rule not in FREE_TEXT_RULES and code_val != PENDING:
+                ok, _msg = check_code(code_val, var_def.get("options", ""))
+                if not ok:
+                    reason = f"規則推定值為「{code_val}」（{reason}）"
+                    review_note = (f"規則值「{code_val}」不在本編碼表的選項內（{var_def.get('options', '')}），"
+                                   "請依新選項判定。")
+                    code_val = PENDING
 
             if not review_note and any(n in notes for n in PROVISIONAL_NOTES):
                 review_note = f"編碼架構標記為 {notes}，建議人工覆核。"
 
             row = {
                 "variable": var_name,
+                "rule": rule,
                 "options": var_def.get("options", ""),
                 "code": code_val,
                 "reason": reason,
@@ -327,7 +345,7 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
 
         encoded_blocks.append({"block": blk_name, "rows": row_items})
 
-    memo = var_index.get("判定困難／備忘")
+    memo = next((r for r in var_index.values() if r["rule"] == "判定困難／備忘"), None)
     if memo:
         if review_items:
             memo["code"] = f"需人工覆核 {len(review_items)} 項：" + "、".join(review_items)
