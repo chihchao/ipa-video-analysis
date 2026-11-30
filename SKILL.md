@@ -53,7 +53,9 @@ description: >-
 對每支影片：
 1. 讀 `<ID>_review.json`，看有哪些項目要判定、各自的允許值（`allowed`）。
 2. **打開 `contact_sheet.jpg` 實際看影格**；需要細節時再看 `scratch/<ID>/frames/` 的單張影格。
-3. 讀 `<ID>_evidence.json` 的完整逐字稿（`audio.segments`）與命中句（`audio.cues.*_examples`）。
+3. 讀 `<ID>_evidence.json` 的完整逐字稿（`audio.segments`）。標有 `transcript_judgment` 的項目
+   （提問、知識講解、鼓勵等逐字稿類變項）**由你依語境判定**，`candidates` 只是關鍵詞命中句；
+   判為 1 時在 `decision.quotes` 引用逐字稿原句，apply 會核對原句確實存在。
 4. 依 [`references/coding_rules.md`](references/coding_rules.md) 的操作型定義，為每個項目填
    `decision.code`、`decision.reason`、`decision.evidence`（影格編號或逐字稿時間）。
    **看不出來就保留 `code: null`**，不要猜。詳細規則見 [`references/agent_review.md`](references/agent_review.md)。
@@ -61,7 +63,8 @@ description: >-
    ```bash
    <PY> <SKILL_DIR>/scripts/review.py apply --outdir "<輸出資料夾>"
    ```
-   不合法的值（不在編碼表選項內、缺理由）不會寫入，會列出錯誤並以結束碼 1 結束：修正 review.json 後重跑。
+   不合法的值（不在編碼表選項內、缺理由、判 1 卻沒有引用或引用句不在逐字稿中）不會寫入，
+   會列出錯誤並以結束碼 1 結束：修正 review.json 後重跑。
    `review.py status --outdir ...` 可看各影片進度。
 
 ### 4. 回報使用者
@@ -81,9 +84,10 @@ description: >-
 
 ## 檢查機制
 
-`validator.py` 在 pipeline 與 review apply 後都會執行 7 項檢核：臉部可見與偵測一致（V01）、提問與逐字稿一致（V02）、
-語音類型（V03）、具身邏輯（V04）、角色與功能（V05）、詮釋資料完整（V06）、**所有編碼值符合編碼表選項（V07）**。
-前六項只能抓內部矛盾；V07 會擋下任何不在編碼表裡的值。
+`validator.py` 在 pipeline 與 review apply 後都會執行 8 項檢核：臉部可見與偵測一致（V01）、提問與逐字稿一致（V02，
+Agent 判定後略過）、語音類型（V03）、具身邏輯（V04）、角色與功能（V05）、詮釋資料完整（V06）、
+**所有編碼值符合編碼表選項（V07）**、鼓勵為 1 時禮貌／鼓勵語句也為 1（V08）。
+V07 會擋下任何不在編碼表裡的值，其餘只能抓內部矛盾。
 
 ## 失敗處理
 
@@ -93,6 +97,7 @@ description: >-
 | 下載失敗／只有音訊 | 網址可能需登入或已下架；回報使用者該支影片，批次會繼續其他影片 |
 | `review.py apply` 結束碼 1 | 依錯誤訊息修正對應項目的 `decision`，重跑 apply |
 | V07 FAIL | 有人手動改了不合法的值；依訊息改回允許值或 `待人工判定` |
+| V08 FAIL | 鼓勵／情感支持判 1 但禮貌／鼓勵語句不是 1；回 review.json 把後者改為 1（引用同一句） |
 
 ## 修改本 Skill 後
 

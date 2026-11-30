@@ -12,6 +12,12 @@ ANIMATION_TITLE_KEYWORDS = ["動畫", "卡通", "3D", "2D", "動態角色"]
 PENDING = "待人工判定"  # 系統無法判定、必須由研究者填寫的編碼值（不屬於任何編碼類別）
 PROVISIONAL_NOTES = ("provisional", "後判定")
 
+# 依逐字稿語境判定的變項：關鍵詞只產生初判值與候選句，有語音時一律交由 Agent 讀完整逐字稿判定。
+TRANSCRIPT_VARIABLES = ("知識講解", "提問", "思考示範", "注意引導", "鼓勵／情感支持",
+                        "對話式語言", "直接稱呼學習者", "禮貌／鼓勵語句")
+TRANSCRIPT_REVIEW_NOTE = "關鍵詞初判；請 Agent 讀完整逐字稿，依操作型定義判定（候選句見 review.json）。"
+ROLE_REVIEW_NOTE = "依關鍵詞功能線索推定；請依 Agent 判定後的功能變項與整體語境覆核。"
+
 # 本引擎有自動判定規則的變項名稱（編碼表中其他名稱會被標為「無自動判定規則」）
 KNOWN_VARIABLES = {
     "Video ID", "來源", "發布年份", "影片長度", "教學者呈現形式", "人類外觀程度", "臉部可見", "表情",
@@ -33,7 +39,6 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
     Each row: {"variable", "code", "reason", "review", "review_note"}.
     """
     cues = audio_info.get("cues", {})
-    transcript_text = audio_info.get("full_text", "")
     duration = int(round(video_info.get("duration") or 0))
     platform = video_info.get("platform", "網路平台")
     source_cat = video_info.get("source_category", "其他")
@@ -79,7 +84,7 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
     # Social cues
     has_conv = 1 if cues.get("has_conversational_style") else 0
     has_direct_addr = 1 if cues.get("has_direct_address") else 0
-    has_polite = 1 if cues.get("has_politeness") else 0
+    has_polite = 1 if (cues.get("has_politeness") or cues.get("has_encouragement")) else 0
 
     # Main role
     if has_thought:
@@ -209,6 +214,8 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                 code_val = main_role
                 reason = (f"依功能線索推定：思考示範={has_thought}、提問={has_question}、"
                           f"知識講解={has_exp}、直接稱呼={has_direct_addr}。")
+                if has_audio:
+                    review_note = ROLE_REVIEW_NOTE
 
             elif var_name == "知識講解":
                 code_val = str(has_exp)
@@ -216,8 +223,6 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                     reason = f"逐字稿含定義／說明句型（例：「{_ex(cues, 'explanation_examples')}」）。"
                 else:
                     reason = "逐字稿未命中定義／說明句型。"
-                    if len(transcript_text) > 100:
-                        review_note = "逐字稿有相當長度但未命中句型，可能漏判，請人工確認。"
 
             elif var_name == "提問":
                 code_val = str(has_question)
@@ -233,7 +238,7 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                 code_val = str(has_attention)
                 reason = (f"逐字稿含注意引導語（例：「{_ex(cues, 'attention_examples')}」）。" if has_attention
                           else "逐字稿未命中注意引導語。")
-                review_note = "僅檢查口語，未分析畫面上的箭頭、框線等視覺標註。"
+                review_note = "僅檢查口語，未分析畫面上的箭頭、框線等視覺標註；請一併查看影格總覽。"
 
             elif var_name == "鼓勵／情感支持":
                 code_val = str(has_encourage)
@@ -252,8 +257,12 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
 
             elif var_name == "禮貌／鼓勵語句":
                 code_val = str(has_polite)
-                reason = (f"逐字稿含禮貌語（例：「{_ex(cues, 'politeness_examples')}」）。" if has_polite
-                          else "逐字稿未命中「請」、「謝謝」、「歡迎」等禮貌語。")
+                if cues.get("has_politeness"):
+                    reason = f"逐字稿含禮貌語（例：「{_ex(cues, 'politeness_examples')}」）。"
+                elif cues.get("has_encouragement"):
+                    reason = f"逐字稿含鼓勵語（例：「{_ex(cues, 'encouragement_examples')}」）。"
+                else:
+                    reason = "逐字稿未命中禮貌語（「請」、「謝謝」、「歡迎」等）或鼓勵語。"
 
             elif var_name in ("性別呈現", "年齡組別", "服裝"):
                 if face_visible == 1 or face_visible is None:
@@ -273,6 +282,8 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
                 code_val = {"expert-like": "expert", "mentor-like": "mentor",
                             "peer-motivator-like": "peer-motivator"}.get(main_role, "mixed")
                 reason = f"沿用「主要角色」之推定值（{main_role}）。"
+                if has_audio:
+                    review_note = ROLE_REVIEW_NOTE
 
             elif var_name == "新出現特徵":
                 if face_visible == 0 and max_skin > 0.2:
@@ -293,6 +304,9 @@ def code_video(assigned_id, video_info, audio_info, visual_info, schema):
             else:
                 reason = "本變項沒有對應的自動判定規則，需人工編碼。"
                 review_note = "無自動判定規則。"
+
+            if var_name in TRANSCRIPT_VARIABLES and has_audio:
+                review_note = TRANSCRIPT_REVIEW_NOTE + (f" {review_note}" if review_note else "")
 
             if not review_note and any(n in notes for n in PROVISIONAL_NOTES):
                 review_note = f"編碼架構標記為 {notes}，建議人工覆核。"

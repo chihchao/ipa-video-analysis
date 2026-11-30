@@ -7,6 +7,8 @@ review.py - Agent／人工覆核迴圈。
   1. pipeline.py 為每支影片產出 <ID>_review.json：列出需覆核的變項、允許值、目前編碼與證據位置。
   2. Agent（或研究者）查看 contact_sheet.jpg、<ID>_evidence.json，為每個項目填寫
      decision.code / decision.reason / decision.evidence。不確定就保留 null。
+     逐字稿類變項（提問、鼓勵等）另附關鍵詞候選句；判為 1 時必須在 decision.quotes
+     引用逐字稿原句，apply 會核對原句確實存在，避免引用不存在的內容。
   3. 執行 `python review.py apply --outdir <輸出資料夾>`：
      檢查每個 decision 是否為編碼表允許值 → 寫回 <ID>_coded.json → 重新匯出報告與抽驗 →
      重建批次總表。不合法的值不會寫入，會列出錯誤並以結束碼 1 結束，修正後重跑即可。
@@ -21,15 +23,52 @@ import sys
 import glob
 import json
 import argparse
+import re
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
 from schema_parser import parse_options, check_code, PENDING_CODE
+from ipa_coder import TRANSCRIPT_VARIABLES
 
 MEMO_VAR = "判定困難／備忘"
 AGENT_TAG = "[Agent 判定]"
+MAX_CANDIDATES = 30
+
+
+def _squash(text):
+    """Removes whitespace and common punctuation so quotes match despite spacing differences."""
+    return re.sub(r"[\s，。、！？!?,.：:；;「」『』（）()…~～\-]+", "", str(text or ""))
+
+
+def verify_quotes(quotes, segments):
+    """Returns (normalized_quotes, errors). Each quote must appear in the transcript."""
+    if isinstance(quotes, (str, dict)):
+        quotes = [quotes]
+    full = _squash("".join(seg.get("text", "") for seg in segments))
+    out, errors = [], []
+    for q in quotes or []:
+        text = q.get("text", "") if isinstance(q, dict) else str(q)
+        key = _squash(text)
+        if not key:
+            continue
+        if key not in full:
+            errors.append(f"引用句不在逐字稿中：「{text}」")
+            continue
+        start = q.get("start") if isinstance(q, dict) else None
+        if start is None:
+            start = next((seg.get("start") for seg in segments if key in _squash(seg.get("text", ""))), None)
+        out.append({"start": start, "text": text.strip()})
+    return out, errors
+
+
+def _fmt_time(sec):
+    try:
+        sec = int(float(sec))
+    except (TypeError, ValueError):
+        return "?"
+    return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
 def _rows(coded):
@@ -73,6 +112,11 @@ def refresh_review_state(coded):
 
 def build_review(coded, evidence_path, contact_sheet, out_path):
     """Writes the review worksheet for one video and returns its path."""
+    from transcriber import find_candidates
+    segments = []
+    if evidence_path and os.path.exists(evidence_path):
+        with open(evidence_path, encoding="utf-8") as f:
+            segments = json.load(f).get("audio", {}).get("segments", [])
     items = []
     for blk_name, row in _rows(coded):
         if row["variable"] == MEMO_VAR:
@@ -80,7 +124,7 @@ def build_review(coded, evidence_path, contact_sheet, out_path):
         if not (row.get("review") or str(row.get("code")).strip() == PENDING_CODE):
             continue
         rule = parse_options(row.get("options", ""))
-        items.append({
+        item = {
             "block": blk_name,
             "variable": row["variable"],
             "allowed": rule["choices"] if rule["type"] == "categorical" else rule["type"],
@@ -89,7 +133,17 @@ def build_review(coded, evidence_path, contact_sheet, out_path):
             "current_reason": row["reason"],
             "why_review": row.get("review_note", ""),
             "decision": {"code": None, "reason": "", "evidence": ""}
-        })
+        }
+        if row["variable"] in TRANSCRIPT_VARIABLES:
+            cands = find_candidates(segments, row["variable"])
+            item["transcript_judgment"] = True
+            item["candidates"] = [{"start": c.get("start"), "text": c.get("text", "")}
+                                  for c in cands[:MAX_CANDIDATES]]
+            item["candidates_note"] = (f"關鍵詞命中 {len(cands)} 句" +
+                                       (f"（僅列前 {MAX_CANDIDATES} 句）" if len(cands) > MAX_CANDIDATES else "") +
+                                       "；候選句不等於符合定義，也可能有未命中的句子，請讀完整逐字稿。")
+            item["decision"]["quotes"] = []
+        items.append(item)
     doc = {
         "video_id": coded["video_id"],
         "title": coded["title"],
@@ -98,6 +152,9 @@ def build_review(coded, evidence_path, contact_sheet, out_path):
             "每格人臉數與膚色比例），依 references/coding_rules.md 的操作型定義，"
             "為每個項目填 decision.code（必須是 allowed 中的值，或『其他 說明』）、decision.reason"
             "（判定理由）、decision.evidence（影格編號或逐字稿時間）。無法判定就保留 code 為 null。"
+            "transcript_judgment 為 true 的項目要讀 evidence.audio.segments 完整逐字稿判定；"
+            "判為 1 時在 decision.quotes 填逐字稿原句（[{\"start\": 秒數, \"text\": \"原句\"}]），"
+            "apply 會核對原句確實存在。"
             "填完執行：python review.py apply --outdir <輸出資料夾>"),
         "contact_sheet": contact_sheet,
         "evidence": evidence_path,
@@ -125,6 +182,7 @@ def apply_review(out_dir, vid, formats=("docx", "xlsx", "csv")):
         review = json.load(f)
 
     rows = {row["variable"]: row for _, row in _rows(coded)}
+    segments = evidence.get("audio", {}).get("segments", [])
     applied, errors = 0, []
     for item in review.get("items", []):
         dec = item.get("decision") or {}
@@ -145,8 +203,19 @@ def apply_review(out_dir, vid, formats=("docx", "xlsx", "csv")):
             errors.append(f"{vid} {var}: 缺少 decision.reason（判定理由）")
             continue
         ev = str(dec.get("evidence") or "").strip()
+        quote_txt = ""
+        if var in TRANSCRIPT_VARIABLES:
+            quotes, q_errors = verify_quotes(dec.get("quotes"), segments)
+            if q_errors:
+                errors.extend(f"{vid} {var}: {e}" for e in q_errors)
+                continue
+            if code == "1" and not quotes:
+                errors.append(f"{vid} {var}: 判為 1 時必須在 decision.quotes 引用至少一句逐字稿原句")
+                continue
+            quote_txt = "、".join(f"{_fmt_time(q['start'])}「{q['text']}」" for q in quotes[:3])
         row["code"] = code
-        row["reason"] = f"{AGENT_TAG} {dec['reason'].strip()}" + (f"（證據：{ev}）" if ev else "")
+        row["reason"] = (f"{AGENT_TAG} {dec['reason'].strip()}" + (f"（引用：{quote_txt}）" if quote_txt else "")
+                         + (f"（證據：{ev}）" if ev else ""))
         row["source"] = "agent"
         row["review"] = False
         row["review_note"] = ""

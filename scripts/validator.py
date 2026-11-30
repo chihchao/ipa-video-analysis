@@ -25,10 +25,12 @@ def validate_coding(coded_data, audio_info, visual_info):
     Returns a report with per-rule results, consistency rate and the manual-review list.
     """
     vars_map = {}
+    src_map = {}
     all_rows = []
     for blk in coded_data["encoded_blocks"]:
         for row in blk["rows"]:
             vars_map[row["variable"]] = str(row["code"]).strip()
+            src_map[row["variable"]] = row.get("source", "rule")
             all_rows.append(row)
 
     checks = []
@@ -52,6 +54,9 @@ def validate_coding(coded_data, audio_info, visual_info):
     coded_q = vars_map.get("提問")
     if coded_q is None:
         checks.append(_check("V_RULE_02", "角色功能 - 提問", None, "編碼架構無此變項"))
+    elif src_map.get("提問") == "agent":
+        checks.append(_check("V_RULE_02", "角色功能 - 提問", None,
+                             f"已由 Agent 依完整逐字稿判定為 {coded_q}（引用句已核對），不再以關鍵詞比對"))
     else:
         expected_q = "1" if cues.get("has_question") else "0"
         checks.append(_check("V_RULE_02", "角色功能 - 提問", coded_q == expected_q,
@@ -113,6 +118,17 @@ def validate_coding(coded_data, audio_info, visual_info):
             invalid.append(f"{row['variable']}：{msg}")
     checks.append(_check("V_RULE_07", "編碼值符合編碼表選項", not invalid,
                          "；".join(invalid) if invalid else f"{len(all_rows)} 個變項皆為允許值或「待人工判定」"))
+
+    # V_RULE_08: Encouragement implies 禮貌／鼓勵語句
+    enc_val, pol_val = vars_map.get("鼓勵／情感支持"), vars_map.get("禮貌／鼓勵語句")
+    if enc_val is None or pol_val is None:
+        checks.append(_check("V_RULE_08", "鼓勵與禮貌／鼓勵語句連貫性", None, "編碼架構缺少其中一個變項"))
+    elif PENDING_CODE in (enc_val, pol_val):
+        checks.append(_check("V_RULE_08", "鼓勵與禮貌／鼓勵語句連貫性", None, "其中一項待人工判定"))
+    else:
+        checks.append(_check("V_RULE_08", "鼓勵與禮貌／鼓勵語句連貫性", not (enc_val == "1" and pol_val != "1"),
+                             f"鼓勵／情感支持={enc_val}，禮貌／鼓勵語句={pol_val}"
+                             "（有鼓勵語時，禮貌／鼓勵語句也必須為 1）"))
 
     evaluated = [c for c in checks if c["passed"] is not None]
     passed_count = sum(1 for c in evaluated if c["passed"])

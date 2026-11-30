@@ -95,42 +95,51 @@ def transcribe_audio(wav_path, model_size="small", compute_type="int8"):
     }
 
 
+# 逐字稿類變項的關鍵詞樣式。命中句只是「候選證據」：pipeline 用它們產生初判值，
+# 最後由 Agent 讀完整逐字稿依操作型定義判定（見 references/agent_review.md）。
+CUE_PATTERNS = {
+    "提問": [r'[？?]', r'為什麼', r'为何', r'哪些', r'如何', r'怎麼', r'是不是', r'有沒有', r'找一找',
+             r'想一想', r'試試看', r'能想到嗎', r'可以利用哪些'],
+    "注意引導": [r'仔細觀察', r'看清楚', r'注意看', r'請看', r'可以看到', r'會發現', r'找一找', r'看這裡', r'看好'],
+    "知識講解": [r'稱為', r'定義為', r'分別是', r'是.*點', r'這就是', r'原則是', r'等於', r'等同於', r'叫做', r'就是說'],
+    "思考示範": [r'我是這樣想的', r'如果我先', r'好像不對', r'讓我試試', r'為什麼會失敗', r'原來如此', r'原來是'],
+    "鼓勵／情感支持": [r'太棒', r'好棒', r'很棒', r'真棒', r'做得好', r'加油', r'別灰心', r'厲害', r'恭喜',
+                    r'沒關係', r'答對', r'拍拍手', r'不錯', r'你做到了', r'給自己'],
+    "對話式語言": [r'我們', r'你看', r'大家', r'你一定', r'一起來', r'你們'],
+    "直接稱呼學習者": [r'同學', r'小朋友', r'各位', r'大家好'],
+    # 「請問」是提問句型，不算禮貌語
+    "禮貌語": [r'請(?!問)', r'謝謝', r'歡迎', r'下次見', r'祝大家'],
+}
+
+# 變項 → 候選句使用的樣式（禮貌／鼓勵語句同時看禮貌語與鼓勵語）
+VARIABLE_PATTERNS = {
+    "提問": ["提問"], "注意引導": ["注意引導"], "知識講解": ["知識講解"], "思考示範": ["思考示範"],
+    "鼓勵／情感支持": ["鼓勵／情感支持"], "對話式語言": ["對話式語言"], "直接稱呼學習者": ["直接稱呼學習者"],
+    "禮貌／鼓勵語句": ["禮貌語", "鼓勵／情感支持"],
+}
+
+
+def _match(segments, keys):
+    pats = [p for k in keys for p in CUE_PATTERNS[k]]
+    return [seg for seg in segments if any(re.search(p, seg["text"]) for p in pats)]
+
+
+def find_candidates(segments, variable):
+    """Returns every transcript segment that hits the keyword patterns of a transcript variable."""
+    keys = VARIABLE_PATTERNS.get(variable)
+    return _match(segments, keys) if keys else []
+
+
 def analyze_pedagogical_cues(segments, full_text):
-    """Detects pedagogical and social interaction cues from transcripts."""
-    # 1. Questions (提問)
-    q_patterns = [r'[？?]', r'為什麼', r'为何', r'哪些', r'如何', r'怎麼', r'是不是', r'有沒有', r'找一找', r'想一想', r'試試看', r'能想到嗎', r'可以利用哪些']
-    question_matches = []
-    for seg in segments:
-        if any(re.search(p, seg["text"]) for p in q_patterns):
-            question_matches.append(seg)
-
-    # 2. Attention guidance (注意引導)
-    att_patterns = [r'仔細觀察', r'看清楚', r'注意看', r'請看', r'可以看到', r'會發現', r'找一找', r'看這裡']
-    att_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in att_patterns)]
-
-    # 3. Knowledge explanation (知識講解)
-    exp_patterns = [r'稱為', r'定義為', r'分別是', r'是.*點', r'這就是', r'原則是', r'等於', r'等同於']
-    exp_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in exp_patterns)]
-
-    # 4. Thought demo (思考示範)
-    thought_patterns = [r'我是這樣想的', r'如果我先', r'好像不對', r'讓我試試', r'為什麼會失敗', r'原來如此']
-    thought_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in thought_patterns)]
-
-    # 5. Encouragement / Emotional support (鼓勵／情感支持)
-    enc_patterns = [r'太棒了', r'做得好', r'加油', r'別灰心', r'很厲害', r'恭喜', r'沒關係']
-    enc_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in enc_patterns)]
-
-    # 6. Conversational style (對話式語言)
-    conv_patterns = [r'我們', r'你看', r'大家', r'你一定', r'那麼我們', r'一起來']
-    conv_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in conv_patterns)]
-
-    # 7. Direct address (直接稱呼學習者)
-    addr_patterns = [r'同學們', r'小朋友', r'各位觀眾', r'大家好', r'同學']
-    addr_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in addr_patterns)]
-
-    # 8. Politeness / courtesy (禮貌語句)
-    pol_patterns = [r'請', r'謝謝', r'歡迎', r'下次見', r'祝大家']
-    pol_matches = [seg for seg in segments if any(re.search(p, seg["text"]) for p in pol_patterns)]
+    """Detects pedagogical and social interaction cues from transcripts (keyword hits only)."""
+    question_matches = _match(segments, ["提問"])
+    att_matches = _match(segments, ["注意引導"])
+    exp_matches = _match(segments, ["知識講解"])
+    thought_matches = _match(segments, ["思考示範"])
+    enc_matches = _match(segments, ["鼓勵／情感支持"])
+    conv_matches = _match(segments, ["對話式語言"])
+    addr_matches = _match(segments, ["直接稱呼學習者"])
+    pol_matches = _match(segments, ["禮貌語"])
 
     return {
         "has_question": len(question_matches) > 0,
