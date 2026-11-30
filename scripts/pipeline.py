@@ -47,13 +47,17 @@ def _dump(obj, path):
 
 def load_or_transcribe(wav_path, cache_path, whisper_model, force=False):
     """Transcribes audio, reusing a cached transcript for the same Whisper model."""
-    from transcriber import transcribe_audio
+    from transcriber import transcribe_audio, analyze_pedagogical_cues
     if not force and os.path.exists(cache_path):
         with open(cache_path, encoding="utf-8") as f:
             cached = json.load(f)
         if cached.get("model") == whisper_model:
             print(f"[Transcriber] 沿用快取逐字稿：{cache_path}")
-            return cached["audio_info"]
+            audio_info = cached["audio_info"]
+            # 關鍵詞規則可能已更新：依快取的逐字稿重新計算線索
+            audio_info["cues"] = analyze_pedagogical_cues(audio_info.get("segments", []),
+                                                          audio_info.get("full_text", ""))
+            return audio_info
     audio_info = transcribe_audio(wav_path, model_size=whisper_model)
     _dump({"model": whisper_model, "audio_info": audio_info}, cache_path)
     return audio_info

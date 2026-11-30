@@ -22,8 +22,8 @@ from PIL import Image  # noqa: E402
 
 from schema_parser import load_schema, parse_options, check_code, PENDING_CODE  # noqa: E402
 from vision_analyzer import analyze_visual_features  # noqa: E402
-from transcriber import analyze_pedagogical_cues  # noqa: E402
-from ipa_coder import code_video, KNOWN_VARIABLES  # noqa: E402
+from transcriber import analyze_pedagogical_cues, find_candidates  # noqa: E402
+from ipa_coder import code_video, KNOWN_VARIABLES, TRANSCRIPT_VARIABLES  # noqa: E402
 from validator import validate_coding  # noqa: E402
 from exporter import export_word, export_excel, export_csv  # noqa: E402
 from media_extractor import make_contact_sheet  # noqa: E402
@@ -166,6 +166,33 @@ class TestVisionAndCoding(unittest.TestCase):
         rep = validate_coding(dict(coded, title=""), {"segments": []}, self.slides)
         self.assertEqual({c["rule_id"]: c["status"] for c in rep["checks"]}["V_RULE_06"], "FAIL")
 
+    def test_transcript_variables_go_to_agent(self):
+        r = rows_of(code_video("V1", VIDEO, audio_info(), self.slides, load_schema()))
+        for var in TRANSCRIPT_VARIABLES + ("主要角色", "主要角色定位"):
+            self.assertTrue(r[var]["review"], var)
+            self.assertEqual(r[var]["source"], "rule", var)
+        silent = {"segments": [], "full_text": "", "cues": {}}
+        r = rows_of(code_video("V1", VIDEO, silent, self.slides, load_schema()))
+        self.assertEqual((r["提問"]["code"], r["提問"]["review"]), ("0", False))
+
+    def test_encouragement_and_politeness_keywords(self):
+        segs = [{"start": 169, "end": 171, "text": "好 所以選B的同學答對了"},
+                {"start": 171, "end": 173, "text": "請幫自己拍拍手"},
+                {"start": 205, "end": 207, "text": "請問哪裡沒有在動啊"}]
+        self.assertEqual([c["start"] for c in find_candidates(segs, "鼓勵／情感支持")], [169, 171])
+        self.assertEqual([c["start"] for c in find_candidates(segs, "禮貌／鼓勵語句")], [169, 171])
+        r = rows_of(code_video("V1", VIDEO, audio_info(segs), self.slides, load_schema()))
+        self.assertEqual((r["鼓勵／情感支持"]["code"], r["禮貌／鼓勵語句"]["code"]), ("1", "1"))
+        only_ask = audio_info([segs[2]])
+        self.assertFalse(only_ask["cues"]["has_politeness"])
+
+    def test_rule_08_encouragement_implies_politeness(self):
+        coded = code_video("V1", VIDEO, audio_info(), self.slides, load_schema())
+        r = rows_of(coded)
+        r["鼓勵／情感支持"]["code"], r["禮貌／鼓勵語句"]["code"] = "1", "0"
+        rep = validate_coding(coded, audio_info(), self.slides)
+        self.assertEqual({c["rule_id"]: c["status"] for c in rep["checks"]}["V_RULE_08"], "FAIL")
+
     def test_invalid_code_fails_rule_07(self):
         coded = code_video("V1", VIDEO, audio_info(), self.slides, load_schema())
         rows_of(coded)["人類外觀程度"]["code"] = "很高"
@@ -227,6 +254,35 @@ class TestReviewLoop(unittest.TestCase):
         val = load_json(os.path.join(self.out, "V001_validation.json"))
         self.assertEqual(val["overall_status"], "PASS")
         self.assertTrue(os.path.exists(os.path.join(self.out, "V001.docx")))
+
+    def test_transcript_items_have_candidates_and_quotes_are_verified(self):
+        path = os.path.join(self.out, "V001_review.json")
+        doc = load_json(path)
+        items = {it["variable"]: it for it in doc["items"]}
+        self.assertTrue(items["提問"]["transcript_judgment"])
+        self.assertEqual(items["提問"]["candidates"][0]["start"], 0)
+        self.assertIn("quotes", items["提問"]["decision"])
+        decisions = {
+            # spacing/punctuation differences are tolerated
+            "提問": {"code": "1", "reason": "向學生提出為什麼的問題",
+                   "quotes": [{"text": "我們來看看槓桿 為什麼可以省力"}]},
+            "鼓勵／情感支持": {"code": "1", "reason": "有稱讚", "quotes": ["太棒了你做到了"]},  # not in transcript
+            "思考示範": {"code": "1", "reason": "有推理", "quotes": []},                   # 1 without quotes
+            "知識講解": {"code": "1", "reason": "定義施力臂", "quotes": ["支點到施力點的距離稱為施力臂"]},
+        }
+        for it in doc["items"]:
+            if it["variable"] in decisions:
+                it["decision"] = dict(it["decision"], **decisions[it["variable"]])
+        save_json(doc, path)
+        applied, errors = review.apply_review(self.out, "V001")
+        self.assertEqual(applied, 2)
+        self.assertEqual(len(errors), 2, errors)
+        self.assertTrue(any("不在逐字稿中" in e for e in errors))
+        r = rows_of(load_json(os.path.join(self.out, "V001_coded.json")))
+        self.assertIn("引用：00:00「我們來看看槓桿 為什麼可以省力」", r["提問"]["reason"])
+        self.assertEqual(r["鼓勵／情感支持"]["source"], "rule")
+        val = load_json(os.path.join(self.out, "V001_validation.json"))
+        self.assertEqual({c["rule_id"]: c["status"] for c in val["checks"]}["V_RULE_02"], "SKIP")
 
     def test_batch_summary_and_status(self):
         self._decide("V002", {"身體呈現": ("全身", "可見全身")})
