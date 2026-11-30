@@ -1,13 +1,13 @@
 # 教學代理人 (IPA) 多模態影片分析與自動編碼工作流程 (IPA Video Analysis Skill)
 
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Antigravity Skill](https://img.shields.io/badge/Antigravity-Skill-orange.svg)](https://github.com/google-deepmind)
+[![Agent Skill](https://img.shields.io/badge/Agent-Skill-orange.svg)](./SKILL.md)
 [![Whisper STT](https://img.shields.io/badge/STT-Faster--Whisper-green.svg)](https://github.com/SYSTRAN/faster-whisper)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 本專案封裝了一套針對**數位教育影音中「教學代理人 (Intelligent Pedagogical Agent, IPA)」**的多模態深度解析與自動化編碼工作流。本流程結合**「網路串流探測 ➔ 視訊／音訊分離擷取 ➔ 語音辨識與時間軸對齊 ➔ 關鍵影格抽樣與視覺特徵分析 ➔ 結構化編碼產出 ➔ 一致性品質抽驗」**，能將線上教學影片自動轉化為符合學術規範的編碼分析報告。
 
-同時作為 **Google Antigravity 官方相容之 Skill**，可直接由對話觸發，或以獨立 CLI 腳本於任何 Python 環境中批次運行。
+同時是一個 **Agent Skill**（Claude Code、Google Antigravity 等可讀取 `SKILL.md` 的代理程式），可直接由對話觸發，或以獨立 CLI 腳本於任何 Python 環境中批次運行。
 
 ---
 
@@ -15,19 +15,20 @@
 
 1. **多來源串流自動探測 (Universal Stream Probing)**：
    * 支援 **YouTube**（自動適應 Android/Web 串流挑戰）、**Vimeo**（底層 Config API、HLS/DASH 串流解析）、**教育部教育大市集／教育雲**（Medialib M3U8 自動組合）、以及直接 MP4/M3U8 網址。
-   * 自動擷取影片發布年份、時長、提供者身分與最高解析度視訊。
+   * 自動擷取影片發布年份、時長、提供者身分，並下載 720p 以下（含音軌）的影片供分析。
 2. **多模態影音深度感知 (Multimodal Perception)**：
    * **聽覺軌道**：整合 `faster-whisper`，生成次秒級時間戳記逐字稿，自動校正為台灣正體中文，並智慧偵測「教學提問」、「注意引導」、「知識定義」、「思考示範」與「對話式語言」。
-   * **視覺軌道**：整合 Apple Vision 人臉檢測（非 macOS 可用 OpenCV 備援）與 PIL 膚色構圖分析，判斷臉部可見性，並推定身體呈現範圍（真人出鏡／局部手部實物操作／純簡報）。
+   * **視覺軌道**：整合 Apple Vision 人臉檢測（非 macOS 可用 OpenCV 備援）與 PIL 膚色構圖分析，判斷臉部可見性並區分畫面型態（人物出鏡／局部手部實物操作／純簡報）；人物出鏡時的身體範圍、外觀等交由 Agent 覆核。
 3. **靈活的編碼表對應 (Codebook Flexibility)**：
-   * 支援讀取研究團隊自訂之 Word (`.docx`)、Markdown (`.md`) 編碼表，或直接套用內建的 **9 大區塊、28 個客觀特徵變項**。
+   * 支援讀取研究團隊自訂之 Word (`.docx`)、Markdown (`.md`) 編碼表，或直接套用內建的 **9 大區塊、30 個特徵變項**。
 4. **學術級多格式匯出 (Multi-format Academic Export)**：
    * **Word (`.docx`)**：自訂主題色彩、斑馬紋交錯底色表格、重點時間軸逐字稿對照與詳實佐證理由。
    * **Excel (`.xlsx`)**：多支影片橫向比對總表，方便團隊進行交叉編碼檢視。
    * **CSV (`.csv`)**：扁平化結構矩陣，可直接匯入 SPSS、R 或 Python 執行量化統計分析。
-5. **一致性抽驗與人工覆核標記 (Consistency Check & Review Flags)**：
-   * 編碼完成後執行 6 項一致性檢核，並把系統推定或無法判定的變項標為「需人工覆核」。
-   * ⚠️ 本工具為**規則式初步編碼**（關鍵詞比對＋人臉／膚色統計），不是視覺語言模型；研究使用時仍需人工編碼與信度檢驗。
+5. **Agent 覆核、一致性抽驗與人工比對 (Review, Consistency Check & Evaluation)**：
+   * 規則引擎無法可靠判定的變項會寫入覆核表，由 Agent 看影格總覽與逐字稿填寫初判，經選項檢查後才寫回。
+   * 編碼完成後執行 7 項一致性檢核；`evaluate.py` 可與研究者的人工編碼比對，計算一致率與 Cohen's kappa。
+   * ⚠️ 腳本本身是**規則式初步編碼**（關鍵詞比對＋人臉／膚色統計），Agent 初判也可能出錯；研究使用時仍需人工抽查與信度檢驗。
 
 ---
 
@@ -72,12 +73,6 @@ flowchart TD
 
 ## 🚀 快速上手 (Quick Start)
 
-### 0. 檢查環境與編碼表
-
-```bash
-python scripts/pipeline.py --check --schema "templates/schema_framework1.md"
-```
-
 ### 1. 安裝環境與相依套件
 
 建議使用 Python 3.10 以上環境：
@@ -97,7 +92,15 @@ pip install -r requirements.txt
 brew install yt-dlp  # macOS
 ```
 
-### 2. 單一影片分析與編碼
+### 2. 檢查環境與編碼表
+
+```bash
+python scripts/pipeline.py --check --schema "templates/schema_framework1.md"
+```
+
+有 ❌ 項目時依提示修正後再執行；⚠️ 為可繼續的警告。
+
+### 3. 單一影片分析與編碼
 
 ```bash
 python scripts/pipeline.py \
@@ -108,9 +111,9 @@ python scripts/pipeline.py \
   --format docx,xlsx,csv
 ```
 
-### 3. 批次處理影片清單 (讀取 CSV)
+### 4. 批次處理影片清單 (讀取 CSV)
 
-準備包含 `ID` 與 `URL` 欄位的 CSV 檔案（參考 [sample_input.csv](./templates/sample_input.csv)）：
+準備包含 `ID`、`URL` 欄位的 CSV 檔案，可另加 `Title` 欄（影片抓不到標題時使用；參考 [sample_input.csv](./templates/sample_input.csv)）。單支失敗不會中斷批次，結束時列出失敗清單：
 
 ```bash
 python scripts/pipeline.py \
@@ -127,7 +130,7 @@ python scripts/pipeline.py \
 
 ---
 
-### 4. Agent 覆核與套用
+### 5. Agent 覆核與套用
 
 每支影片會產生 `<ID>_review.json`（需判定的變項與允許值）、`<ID>_evidence.json`（完整逐字稿、每格偵測數據）
 與 `scratch/<ID>/contact_sheet.jpg`（影格總覽）。Agent 或研究者依 [`references/agent_review.md`](references/agent_review.md)
@@ -140,7 +143,7 @@ python scripts/review.py status --outdir output    # 查看各影片覆核進度
 
 不在編碼表選項內或缺理由的決定不會寫入，會列出錯誤（結束碼 1），修正後重跑即可。
 
-### 5. 與人工編碼比對（評估正確率）
+### 6. 與人工編碼比對（評估正確率）
 
 ```bash
 python scripts/evaluate.py template --system output/IPA_Batch_Summary.csv --out gold.csv   # 產生空白人工編碼表
@@ -184,7 +187,7 @@ python -m unittest discover -s tests   # 離線執行，不下載影片、不載
 ### 人工覆核標記
 
 凡是系統只能依畫面型態套用預設值（表情、身體呈現、手勢、視線、呈現形式）、根本無法判定（性別、年齡、服裝、真人或合成語音），或編碼架構標為 `provisional`／`後判定` 的變項，都會：
-* 在 Word／Excel 以黃底標示，並在理由欄附上「⚠ 需人工覆核」說明；
+* 在 Word／Excel 以黃底標示，並在理由欄附上「⚠ 需人工覆核」說明（經 Agent 判定並套用的變項改為藍底，理由前加「[Agent 判定]」，CSV 列入 `Agent_Coded` 欄）；
 * 列入 CSV 的 `Needs_Review` 欄與「判定困難／備忘」；
 * 顯示在終端機抽驗報告的最後。
 
@@ -214,6 +217,7 @@ python -m unittest discover -s tests   # 離線執行，不下載影片、不載
 ```text
 .
 ├── README.md
+├── LICENSE
 ├── SKILL.md                 # Agent 操作流程（Skill 主檔）
 ├── requirements.txt
 ├── scripts/
@@ -245,7 +249,7 @@ python -m unittest discover -s tests   # 離線執行，不下載影片、不載
 
 本資料夾符合 Agent Skill 格式（`SKILL.md`），放到代理程式的 skills 資料夾即可被自動發現：
 * **Claude Code**：`~/.claude/skills/ipa-video-analysis/`（全域）或專案內 `.claude/skills/ipa-video-analysis/`
-* **Google Antigravity**：專案內 `.agents/skills/ipa-video-analysis/` 或全域 `~/.gemini/config/skills/`
+* **Google Antigravity**：專案內 `.agents/skills/ipa-video-analysis/`（全域位置依 Antigravity 版本設定）
 
 `SKILL.md` 的指令以 `<SKILL_DIR>` 代表此資料夾路徑。
 
