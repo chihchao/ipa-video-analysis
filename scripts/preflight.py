@@ -29,7 +29,16 @@ def _has(mod):
     return importlib.util.find_spec(mod) is not None
 
 
-def run_checks(schema_path=None):
+def _similar(name, known):
+    """Built-in rule names that look like a renamed version of name."""
+    import difflib
+    core = name.replace("／", "").replace("/", "")
+    hits = [k for k in known if k.replace("／", "") in core or core in k.replace("／", "")]
+    hits += [k for k in difflib.get_close_matches(name, list(known), n=2, cutoff=0.6) if k not in hits]
+    return hits[:2]
+
+
+def run_checks(schema_path=None, aliases_path=None):
     """Returns a list of (level, item, message)."""
     results = []
     py = sys.version_info
@@ -61,16 +70,41 @@ def run_checks(schema_path=None):
                         "macOS 請安裝 Xcode Command Line Tools，其他系統 pip install opencv-python"))
 
     try:
-        from schema_parser import load_schema
-        from ipa_coder import KNOWN_VARIABLES
-        schema = load_schema(schema_path)
-        names = [v["name"] for b in schema for v in b["variables"]]
-        unknown = [n for n in names if n not in KNOWN_VARIABLES]
+        from schema_parser import load_schema, load_aliases, check_code
+        from ipa_coder import KNOWN_VARIABLES, FREE_TEXT_RULES
+        schema = load_schema(schema_path, load_aliases(aliases_path))
+        variables = [v for b in schema for v in b["variables"]]
         label = schema_path or "內建預設架構"
-        results.append(("OK", "編碼表", f"{label}：{len(schema)} 區塊、{len(names)} 變項"))
+        results.append(("OK", "編碼表", f"{label}：{len(schema)} 區塊、{len(variables)} 變項"))
+        mapped = [f"{v['name']} → {v['rule']}" for v in variables if v["rule"] and v["rule"] != v["name"]]
+        if mapped:
+            results.append(("OK", "變項對照", "沿用內建規則：" + "、".join(mapped)))
+        used = {v["rule"] for v in variables if v["rule"]}
+        unknown = [v["name"] for v in variables if not v["rule"]]
         if unknown:
-            results.append(("WARN", "編碼表變項", "以下變項沒有自動判定規則，將全部交由覆核："
-                            + "、".join(unknown)))
+            hints = []
+            for n in unknown:
+                sim = [k for k in _similar(n, KNOWN_VARIABLES - used)]
+                hints.append(f"{n}（可能是：{'／'.join(sim)}）" if sim else n)
+            results.append(("WARN", "編碼表變項", "以下變項沒有自動判定規則，編碼為「待人工判定」交由覆核："
+                            + "、".join(hints) + "。若是既有變項改名，用 --aliases 對照檔或在備註欄寫「規則：<內建變項名稱>」"))
+        # 規則常用值不在新選項內 → 這些變項多半會變成待人工判定
+        typical = {"人類外觀程度": ["低", "中", "高"], "臉部可見": ["0", "1"], "表情": ["無", "明顯"],
+                   "語音類型": ["真人", "無語音"], "語調": ["中性", "表達性"], "情緒表現": ["無", "弱", "明顯"],
+                   "主要角色": ["expert-like", "mentor-like", "peer-motivator-like", "mixed"],
+                   "主要角色定位": ["expert", "mentor", "peer-motivator", "mixed"], "擬人化程度": ["低", "中", "高"],
+                   "教學者呈現形式": ["真人", "2D動畫", "3D角色", "其他"], "來源": ["教科書", "教育平台", "公開影片"]}
+        changed = []
+        for v in variables:
+            vals = typical.get(v["rule"]) or (["0", "1"] if v["rule"] in (
+                "知識講解", "提問", "思考示範", "注意引導", "鼓勵／情感支持", "對話式語言", "直接稱呼學習者",
+                "禮貌／鼓勵語句") else [])
+            bad = [x for x in vals if v["rule"] not in FREE_TEXT_RULES and not check_code(x, v["options"])[0]]
+            if bad:
+                changed.append(f"{v['name']}（規則可能輸出 {'、'.join(bad)}）")
+        if changed:
+            results.append(("WARN", "編碼表選項", "以下變項的選項與內建規則不同，規則值不在選項內時會改為「待人工判定」交由覆核："
+                            + "、".join(changed)))
     except Exception as e:
         results.append(("FAIL", "編碼表", str(e)))
     return results
@@ -91,5 +125,6 @@ def print_checks(results):
 
 
 if __name__ == "__main__":
-    ok = print_checks(run_checks(sys.argv[1] if len(sys.argv) > 1 else None))
+    ok = print_checks(run_checks(sys.argv[1] if len(sys.argv) > 1 else None,
+                                 sys.argv[2] if len(sys.argv) > 2 else None))
     sys.exit(0 if ok else 1)

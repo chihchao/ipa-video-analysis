@@ -37,7 +37,7 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
 
-from schema_parser import load_schema
+from schema_parser import load_schema, load_aliases
 
 
 def _dump(obj, path):
@@ -176,6 +176,8 @@ def main():
     parser.add_argument("--id", default="V001", help="Assigned Video ID (e.g. V038)")
     parser.add_argument("--schema", "-s", help="Path to coding schema (.docx, .md); default: built-in schema")
     parser.add_argument("--outdir", "-o", default="IPA特徵架構分析報告", help="Output directory")
+    parser.add_argument("--aliases", help="JSON file mapping codebook variable names to built-in rules, "
+                                          'e.g. {"教學提問": "提問"}')
     parser.add_argument("--format", "-f", default="docx,xlsx,csv", help="Output formats: docx, xlsx, csv, all")
     parser.add_argument("--whisper-model", default="small",
                         help="faster-whisper model: tiny, base, small (default), medium, large-v3 "
@@ -193,10 +195,10 @@ def main():
 
     if args.check:
         from preflight import run_checks, print_checks
-        sys.exit(0 if print_checks(run_checks(args.schema)) else 1)
+        sys.exit(0 if print_checks(run_checks(args.schema, args.aliases)) else 1)
 
     try:
-        schema = load_schema(args.schema)
+        schema = load_schema(args.schema, load_aliases(args.aliases))
     except (FileNotFoundError, ValueError) as e:
         print(f"Error: {e}")
         sys.exit(1)

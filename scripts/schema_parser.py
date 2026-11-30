@@ -5,6 +5,7 @@ schema_parser.py - Load and parse IPA coding schema from .docx, .md, or built-in
 """
 
 import os
+import re
 import json
 
 DEFAULT_SCHEMA = [
@@ -147,10 +148,67 @@ def check_code(code, options):
     return False, f"「{code}」不在允許值內（{allowed}）"
 
 
-def load_schema(schema_path=None):
-    """Loads coding schema from file or returns default. A given path that does not exist is an error."""
+# 編碼表備註欄可寫「規則：提問」，指定這個變項沿用哪一條內建規則
+RULE_NOTE_RE = re.compile(r"規則\s*[:：=＝]\s*([^\s，,；;]+)")
+
+
+def load_aliases(path):
+    """Reads a JSON file {"編碼表變項名稱": "內建規則名稱"}. Returns {} when path is empty."""
+    if not path:
+        return {}
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"找不到變項對照檔：{path}")
+    with open(path, encoding="utf-8") as f:
+        data = json.load(f)
+    if not isinstance(data, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in data.items()):
+        raise ValueError(f"{path} 必須是 JSON 物件，格式：{{\"編碼表變項名稱\": \"內建規則名稱\"}}")
+    return {k.strip(): v.strip() for k, v in data.items()}
+
+
+def assign_rules(schema, aliases=None):
+    """
+    Sets var["rule"] for every variable: the built-in rule it uses, or None when there is none.
+    Order: aliases file > 「規則：X」 in the notes column > identical name.
+    Raises ValueError when an alias points to a rule that does not exist.
+    """
+    from ipa_coder import KNOWN_VARIABLES  # lazy import: ipa_coder imports this module
+    aliases = aliases or {}
+    names = {v["name"] for b in schema for v in b["variables"]}
+    unused = [k for k in aliases if k not in names]
+    errors = []
+    for blk in schema:
+        for var in blk["variables"]:
+            target, origin = None, ""
+            if var["name"] in aliases:
+                target, origin = aliases[var["name"]], "對照檔"
+            else:
+                m = RULE_NOTE_RE.search(var.get("notes", ""))
+                if m:
+                    target, origin = m.group(1), "備註欄"
+            if target is not None and target not in KNOWN_VARIABLES:
+                errors.append(f"「{var['name']}」的{origin}指定規則「{target}」不存在")
+                target = None
+            var["rule"] = target or (var["name"] if var["name"] in KNOWN_VARIABLES else None)
+    if errors:
+        raise ValueError("變項對照錯誤：" + "；".join(errors) + "。可用的規則名稱：" + "、".join(sorted(KNOWN_VARIABLES)))
+    if unused:
+        print("[Schema] ⚠️ 對照檔中以下名稱不在編碼表內，已忽略：" + "、".join(unused))
+    return schema
+
+
+def load_schema(schema_path=None, aliases=None):
+    """
+    Loads the coding schema (file or built-in default) and assigns each variable its rule.
+    A given path that does not exist is an error. aliases: {"編碼表變項名稱": "內建規則名稱"}.
+    """
+    import copy
     if not schema_path:
-        return DEFAULT_SCHEMA
+        return assign_rules(copy.deepcopy(DEFAULT_SCHEMA), aliases)
+    return assign_rules(_read_schema(schema_path), aliases)
+
+
+def _read_schema(schema_path):
+    """Parses a .docx or .md coding schema into blocks of variables."""
     if not os.path.exists(schema_path):
         raise FileNotFoundError(f"找不到編碼表：{schema_path}")
 

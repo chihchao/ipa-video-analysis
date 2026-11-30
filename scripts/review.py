@@ -71,6 +71,11 @@ def _fmt_time(sec):
     return f"{sec // 60:02d}:{sec % 60:02d}"
 
 
+def _rule(row):
+    """Built-in rule a row uses (older outputs without a rule field fall back to the variable name)."""
+    return row["rule"] if "rule" in row else row["variable"]
+
+
 def _rows(coded):
     for blk in coded["encoded_blocks"]:
         for row in blk["rows"]:
@@ -88,7 +93,7 @@ def refresh_review_state(coded):
     review_items, agent_items = [], []
     memo = None
     for _, row in _rows(coded):
-        if row["variable"] == MEMO_VAR:
+        if _rule(row) == MEMO_VAR:
             memo = row
             continue
         if row.get("source") == "agent":
@@ -119,7 +124,7 @@ def build_review(coded, evidence_path, contact_sheet, out_path):
             segments = json.load(f).get("audio", {}).get("segments", [])
     items = []
     for blk_name, row in _rows(coded):
-        if row["variable"] == MEMO_VAR:
+        if _rule(row) == MEMO_VAR:
             continue
         if not (row.get("review") or str(row.get("code")).strip() == PENDING_CODE):
             continue
@@ -134,8 +139,8 @@ def build_review(coded, evidence_path, contact_sheet, out_path):
             "why_review": row.get("review_note", ""),
             "decision": {"code": None, "reason": "", "evidence": ""}
         }
-        if row["variable"] in TRANSCRIPT_VARIABLES:
-            cands = find_candidates(segments, row["variable"])
+        if _rule(row) in TRANSCRIPT_VARIABLES:
+            cands = find_candidates(segments, _rule(row))
             item["transcript_judgment"] = True
             item["candidates"] = [{"start": c.get("start"), "text": c.get("text", "")}
                                   for c in cands[:MAX_CANDIDATES]]
@@ -204,7 +209,7 @@ def apply_review(out_dir, vid, formats=("docx", "xlsx", "csv")):
             continue
         ev = str(dec.get("evidence") or "").strip()
         quote_txt = ""
-        if var in TRANSCRIPT_VARIABLES:
+        if _rule(row) in TRANSCRIPT_VARIABLES:
             quotes, q_errors = verify_quotes(dec.get("quotes"), segments)
             if q_errors:
                 errors.extend(f"{vid} {var}: {e}" for e in q_errors)

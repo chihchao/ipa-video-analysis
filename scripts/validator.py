@@ -29,8 +29,11 @@ def validate_coding(coded_data, audio_info, visual_info):
     all_rows = []
     for blk in coded_data["encoded_blocks"]:
         for row in blk["rows"]:
-            vars_map[row["variable"]] = str(row["code"]).strip()
-            src_map[row["variable"]] = row.get("source", "rule")
+            # 以內建規則名稱索引，編碼表改名（對照檔／備註欄）後檢核仍找得到變項
+            key = row["rule"] if "rule" in row else row["variable"]
+            if key:
+                vars_map[key] = str(row["code"]).strip()
+                src_map[key] = row.get("source", "rule")
             all_rows.append(row)
 
     checks = []

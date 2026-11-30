@@ -21,6 +21,7 @@
    * **視覺軌道**：整合 Apple Vision 人臉檢測（非 macOS 可用 OpenCV 備援）與 PIL 膚色構圖分析，判斷臉部可見性並區分畫面型態（人物出鏡／局部手部實物操作／純簡報）；人物出鏡時的身體範圍、外觀等交由 Agent 覆核。
 3. **靈活的編碼表對應 (Codebook Flexibility)**：
    * 支援讀取研究團隊自訂之 Word (`.docx`)、Markdown (`.md`) 編碼表，或直接套用內建的 **9 大區塊、30 個特徵變項**。
+   * 更換編碼表時，新增或改選項的變項會改為「待人工判定」交由 Agent 覆核；改名的變項可用對照檔沿用內建規則（見「更換編碼表」）。
 4. **學術級多格式匯出 (Multi-format Academic Export)**：
    * **Word (`.docx`)**：自訂主題色彩、斑馬紋交錯底色表格、重點時間軸逐字稿對照與詳實佐證理由。
    * **Excel (`.xlsx`)**：多支影片橫向比對總表，方便團隊進行交叉編碼檢視。
@@ -161,6 +162,24 @@ python scripts/evaluate.py compare --system output/IPA_Batch_Summary.csv --gold 
 | `--force` | 忽略快取，重新下載、抽影格與轉錄 |
 | `--whisper-model` | 語音模型，預設 `small`，可改 `medium`／`large-v3` |
 | `--no-validate` | 略過一致性抽驗 |
+| `--aliases` | 變項對照檔（JSON），讓改名的變項沿用內建規則 |
+
+### 更換編碼表
+
+區塊、變項、順序與選項一律以你提供的編碼表為準；內建規則依**變項名稱**套用：
+
+| 編碼表的變化 | 系統行為 |
+| :--- | :--- |
+| 刪除區塊或變項 | 不輸出，相關抽驗規則略過 |
+| 新增變項（沒有內建規則） | 編碼為「待人工判定」並列入覆核表，由 Agent 依編碼表的定義與選項判定 |
+| 既有變項**改名** | 預設視為新變項；用對照檔或備註欄指定沿用的內建規則（見下） |
+| 既有變項**改選項** | 規則值仍在新選項內就照用；不在（例如外觀改成 1–5）就改為「待人工判定」交由覆核 |
+
+改名的變項有兩種方式沿用規則：
+* 備註欄寫 `規則：提問`（Word 編碼表的第 4 欄、Markdown 表格的第 3 欄）。
+* 或準備 JSON 對照檔（參考 [variable_aliases.example.json](./templates/variable_aliases.example.json)），執行時加 `--aliases aliases.json`。
+
+`--check` 會列出沒有規則的變項（並提示名稱相近的內建變項）、已套用的對照，以及選項與內建規則不同的變項。
 
 ### 測試
 
@@ -240,6 +259,7 @@ python -m unittest discover -s tests   # 離線執行，不下載影片、不載
 │   └── agent_review.md      # Agent 覆核規則
 ├── templates/
 │   ├── schema_framework1.md # 預設編碼架構
+│   ├── variable_aliases.example.json  # 變項改名對照範例
 │   └── sample_input.csv     # 批次範例
 └── tests/
     └── test_ipa.py          # 離線單元測試

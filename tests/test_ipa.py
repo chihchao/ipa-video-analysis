@@ -20,7 +20,8 @@ sys.path.insert(0, os.path.join(ROOT, "scripts"))
 
 from PIL import Image  # noqa: E402
 
-from schema_parser import load_schema, parse_options, check_code, PENDING_CODE  # noqa: E402
+from schema_parser import load_schema, load_aliases, parse_options, check_code, PENDING_CODE  # noqa: E402
+from preflight import run_checks  # noqa: E402
 from vision_analyzer import analyze_visual_features  # noqa: E402
 from transcriber import analyze_pedagogical_cues, find_candidates  # noqa: E402
 from ipa_coder import code_video, KNOWN_VARIABLES, TRANSCRIPT_VARIABLES  # noqa: E402
@@ -198,6 +199,82 @@ class TestVisionAndCoding(unittest.TestCase):
         rows_of(coded)["人類外觀程度"]["code"] = "很高"
         rep = validate_coding(coded, audio_info(), self.slides)
         self.assertEqual({c["rule_id"]: c["status"] for c in rep["checks"]}["V_RULE_07"], "FAIL")
+
+
+class TestChangedCodebook(unittest.TestCase):
+    """A codebook with a renamed variable, changed options, a new variable and a removed block."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        with open(os.path.join(ROOT, "templates", "schema_framework1.md"), encoding="utf-8") as f:
+            s = f.read()
+        s = s.replace("| 提問 | 0/1 |", "| 教學提問 | 0/1 |")
+        s = s.replace("| 人類外觀程度 | 低／中／高 |", "| 人類外觀程度 | 1／2／3／4／5 |")
+        s = s.replace("| 臉部可見 | 0/1 | observable |", "| 臉部可見 | 0/1 | observable |\n| 字幕呈現 | 有／無 | 新增 |")
+        start, end = s.index("## 七、外觀線索"), s.index("## 八")
+        s = s[:start] + s[end:]
+        cls.schema_path = os.path.join(cls.dir, "changed.md")
+        with open(cls.schema_path, "w", encoding="utf-8") as f:
+            f.write(s)
+        cls.alias_path = os.path.join(cls.dir, "aliases.json")
+        save_json({"教學提問": "提問"}, cls.alias_path)
+        cls.vis = {"face_detection_available": True, "face_visible": 1, "face_ratio": 0.6, "human_appearance": "高",
+                   "presenter_form": "真人", "body_presentation": PENDING_CODE, "gaze_orientation": "混合",
+                   "facial_expression": "明顯", "gestures": "教學指示性", "total_frames": 16}
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.dir, ignore_errors=True)
+
+    def code(self, aliases=None):
+        coded = code_video("V1", VIDEO, audio_info(), self.vis, load_schema(self.schema_path, aliases))
+        return coded, rows_of(coded)
+
+    def test_structure_follows_codebook(self):
+        _, r = self.code()
+        self.assertIn("字幕呈現", r)
+        self.assertNotIn("性別呈現", r)
+
+    def test_unknown_and_invalid_rule_values_become_pending_and_pass_rule_07(self):
+        coded, r = self.code()
+        for var in ("教學提問", "字幕呈現", "人類外觀程度"):
+            self.assertEqual(r[var]["code"], PENDING_CODE, var)
+            self.assertTrue(r[var]["review"], var)
+        self.assertIn("不在本編碼表的選項內", r["人類外觀程度"]["review_note"])
+        self.assertIsNone(r["字幕呈現"]["rule"])
+        rep = validate_coding(coded, audio_info(), self.vis)
+        self.assertEqual(rep["overall_status"], "PASS", rep["checks"])
+
+    def test_alias_file_and_notes_marker_reuse_rules(self):
+        coded, r = self.code(load_aliases(self.alias_path))
+        self.assertEqual((r["教學提問"]["rule"], r["教學提問"]["code"]), ("提問", "1"))
+        status = {c["rule_id"]: c["status"] for c in validate_coding(coded, audio_info(), self.vis)["checks"]}
+        self.assertEqual(status["V_RULE_02"], "PASS")
+        noted = os.path.join(self.dir, "noted.md")
+        with open(self.schema_path, encoding="utf-8") as f, open(noted, "w", encoding="utf-8") as g:
+            g.write(f.read().replace("| 教學提問 | 0/1 |", "| 教學提問 | 0/1 | 規則：提問 |"))
+        rules = {v["name"]: v["rule"] for b in load_schema(noted) for v in b["variables"]}
+        self.assertEqual(rules["教學提問"], "提問")
+        with self.assertRaises(ValueError):
+            load_schema(self.schema_path, {"教學提問": "提問題"})
+
+    def test_renamed_transcript_variable_gets_candidates(self):
+        coded, _ = self.code(load_aliases(self.alias_path))
+        ev = os.path.join(self.dir, "ev.json")
+        save_json({"audio": audio_info(), "visual": self.vis}, ev)
+        out = os.path.join(self.dir, "review.json")
+        review.build_review(coded, ev, None, out)
+        items = {it["variable"]: it for it in load_json(out)["items"]}
+        self.assertTrue(items["教學提問"]["transcript_judgment"])
+        self.assertEqual(items["人類外觀程度"]["allowed"], ["1", "2", "3", "4", "5"])
+
+    def test_preflight_reports_changes(self):
+        msgs = {item: msg for _, item, msg in run_checks(self.schema_path)}
+        self.assertIn("教學提問（可能是：提問）", msgs["編碼表變項"])
+        self.assertIn("人類外觀程度", msgs["編碼表選項"])
+        msgs = {item: msg for _, item, msg in run_checks(self.schema_path, self.alias_path)}
+        self.assertIn("教學提問 → 提問", msgs["變項對照"])
 
 
 class TestReviewLoop(unittest.TestCase):
