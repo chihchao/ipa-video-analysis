@@ -372,6 +372,19 @@ class TestReviewLoop(unittest.TestCase):
         self.assertEqual(st["V002"]["agent_applied"], 1)
 
 
+class TestPreflight(unittest.TestCase):
+    def test_ytdlp_on_path_counts_as_installed(self):
+        import preflight
+        from unittest import mock
+        real_find = preflight.importlib.util.find_spec
+        no_module = lambda name, *a: None if name == "yt_dlp" else real_find(name, *a)  # noqa: E731
+        with mock.patch.object(preflight.importlib.util, "find_spec", side_effect=no_module):
+            with mock.patch.object(preflight.shutil, "which", return_value="/opt/homebrew/bin/yt-dlp"):
+                self.assertNotIn("yt-dlp", preflight.missing_modules())
+            with mock.patch.object(preflight.shutil, "which", return_value=None):
+                self.assertIn("yt-dlp", preflight.missing_modules())
+
+
 class TestExportAndEvaluate(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
