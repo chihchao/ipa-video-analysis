@@ -27,7 +27,6 @@ REQUIRED_MODULES = {
     "PIL": "Pillow",
     "numpy": "numpy",
     "imageio_ffmpeg": "imageio-ffmpeg",
-    "yt_dlp": "yt-dlp",
 }
 
 
@@ -37,8 +36,14 @@ def install_command():
 
 
 def missing_modules():
-    """Required pip packages that the current Python cannot import."""
-    return [pkg for mod, pkg in REQUIRED_MODULES.items() if importlib.util.find_spec(mod) is None]
+    """
+    Required packages the current Python cannot use. yt-dlp counts as present when either the
+    yt_dlp package is importable or a yt-dlp executable is on PATH (e.g. installed with brew).
+    """
+    missing = [pkg for mod, pkg in REQUIRED_MODULES.items() if importlib.util.find_spec(mod) is None]
+    if importlib.util.find_spec("yt_dlp") is None and not shutil.which("yt-dlp"):
+        missing.append("yt-dlp")
+    return missing
 
 
 def whisper_model_cached(model):
@@ -69,10 +74,10 @@ def run_checks(schema_path=None, aliases_path=None, whisper_model="small"):
                     ("" if py >= (3, 10) else "；需要 3.10 以上")))
 
     missing = missing_modules()
-    for mod, pkg in REQUIRED_MODULES.items():
+    for pkg in list(REQUIRED_MODULES.values()) + ["yt-dlp"]:
         if pkg in missing:
             results.append(("FAIL", pkg, "未安裝"))
-        else:
+        elif pkg != "yt-dlp":
             results.append(("OK", pkg, "已安裝"))
     if missing:
         results.append(("FAIL", "安裝指令", "缺少套件，可一次安裝：" + install_command()))
@@ -82,7 +87,7 @@ def run_checks(schema_path=None, aliases_path=None, whisper_model="small"):
 
     if "yt-dlp" not in missing:
         from probe_stream import ytdlp_cmd
-        results.append(("OK", "yt-dlp 指令", " ".join(ytdlp_cmd())))
+        results.append(("OK", "yt-dlp", " ".join(ytdlp_cmd())))
 
     if "faster-whisper" not in missing:
         if whisper_model_cached(whisper_model):
