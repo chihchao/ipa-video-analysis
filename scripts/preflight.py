@@ -14,6 +14,11 @@ import importlib.util
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 if SCRIPT_DIR not in sys.path:
     sys.path.insert(0, SCRIPT_DIR)
+REQUIREMENTS = os.path.join(os.path.dirname(SCRIPT_DIR), "requirements.txt")
+
+# faster-whisper 模型約略大小（第一次轉錄時自動從 Hugging Face 下載）
+WHISPER_SIZES = {"tiny": "75 MB", "base": "145 MB", "small": "480 MB", "medium": "1.5 GB",
+                 "large-v2": "3 GB", "large-v3": "3 GB"}
 
 REQUIRED_MODULES = {
     "faster_whisper": "faster-whisper",
@@ -22,7 +27,25 @@ REQUIRED_MODULES = {
     "PIL": "Pillow",
     "numpy": "numpy",
     "imageio_ffmpeg": "imageio-ffmpeg",
+    "yt_dlp": "yt-dlp",
 }
+
+
+def install_command():
+    """The pip command that installs requirements.txt into the Python running this script."""
+    return f'"{sys.executable}" -m pip install -r "{REQUIREMENTS}"'
+
+
+def missing_modules():
+    """Required pip packages that the current Python cannot import."""
+    return [pkg for mod, pkg in REQUIRED_MODULES.items() if importlib.util.find_spec(mod) is None]
+
+
+def whisper_model_cached(model):
+    """True when the faster-whisper model is already in the Hugging Face cache."""
+    hub = os.environ.get("HF_HUB_CACHE") or os.path.join(
+        os.environ.get("HF_HOME") or os.path.join(os.path.expanduser("~"), ".cache", "huggingface"), "hub")
+    return os.path.isdir(os.path.join(hub, f"models--Systran--faster-whisper-{model}"))
 
 
 def _has(mod):
@@ -38,22 +61,35 @@ def _similar(name, known):
     return hits[:2]
 
 
-def run_checks(schema_path=None, aliases_path=None):
+def run_checks(schema_path=None, aliases_path=None, whisper_model="small"):
     """Returns a list of (level, item, message)."""
     results = []
     py = sys.version_info
-    results.append(("OK" if py >= (3, 10) else "FAIL", "Python", f"{py.major}.{py.minor}" +
-                    ("" if py >= (3, 10) else "（需要 3.10 以上）")))
+    results.append(("OK" if py >= (3, 10) else "FAIL", "Python", f"{py.major}.{py.minor}（{sys.executable}）" +
+                    ("" if py >= (3, 10) else "；需要 3.10 以上")))
 
+    missing = missing_modules()
     for mod, pkg in REQUIRED_MODULES.items():
-        results.append(("OK", pkg, "已安裝") if _has(mod) else
-                       ("FAIL", pkg, f"未安裝：pip install {pkg}"))
+        if pkg in missing:
+            results.append(("FAIL", pkg, "未安裝"))
+        else:
+            results.append(("OK", pkg, "已安裝"))
+    if missing:
+        results.append(("FAIL", "安裝指令", "缺少套件，可一次安裝：" + install_command()))
 
     results.append(("OK", "OpenCC", "已安裝（簡→臺灣正體）") if _has("opencc") else
                    ("WARN", "OpenCC", "未安裝，將用內建小字典：pip install opencc-python-reimplemented"))
 
-    results.append(("OK", "yt-dlp", shutil.which("yt-dlp")) if shutil.which("yt-dlp") else
-                   ("FAIL", "yt-dlp", "找不到 yt-dlp：brew install yt-dlp 或 pip install yt-dlp"))
+    if "yt-dlp" not in missing:
+        from probe_stream import ytdlp_cmd
+        results.append(("OK", "yt-dlp 指令", " ".join(ytdlp_cmd())))
+
+    if "faster-whisper" not in missing:
+        if whisper_model_cached(whisper_model):
+            results.append(("OK", "Whisper 模型", f"{whisper_model} 已下載"))
+        else:
+            results.append(("WARN", "Whisper 模型", f"{whisper_model} 尚未下載；第一次轉錄時會自動下載"
+                            f"（約 {WHISPER_SIZES.get(whisper_model, '數百 MB 以上')}），需要網路"))
 
     try:
         from media_extractor import get_ffmpeg_path

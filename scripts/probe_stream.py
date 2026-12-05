@@ -11,10 +11,28 @@ import json
 import re
 import subprocess
 import os
+import sys
+import shutil
+import importlib.util
 
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE
+
+
+def ytdlp_cmd():
+    """
+    Command prefix for yt-dlp. Prefers the yt_dlp package of the Python running this script
+    (works inside a .venv that is not activated), then a yt-dlp executable on PATH.
+    """
+    if importlib.util.find_spec("yt_dlp") is not None:
+        return [sys.executable, "-m", "yt_dlp"]
+    exe = shutil.which("yt-dlp")
+    if exe:
+        return [exe]
+    raise RuntimeError("找不到 yt-dlp：請在同一個 Python 環境執行 pip install -r requirements.txt")
+
+
 HEADERS = {"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"}
 
 
@@ -96,11 +114,11 @@ def probe_cloud_edu(url):
 
 
 def probe_youtube(url):
-    cmd = ["yt-dlp", "--extractor-args", "youtube:player_client=android", "-j", url]
+    cmd = ytdlp_cmd() + ["--extractor-args", "youtube:player_client=android", "-j", url]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode != 0:
         # Fallback without extra args
-        cmd = ["yt-dlp", "-j", url]
+        cmd = ytdlp_cmd() + ["-j", url]
         p = subprocess.run(cmd, capture_output=True, text=True)
 
     if p.returncode == 0 and p.stdout.strip():
@@ -134,7 +152,7 @@ def probe_video_url(url):
         if res: return res
 
     # Generic probe via yt-dlp
-    cmd = ["yt-dlp", "-j", url]
+    cmd = ytdlp_cmd() + ["-j", url]
     p = subprocess.run(cmd, capture_output=True, text=True)
     if p.returncode == 0 and p.stdout.strip():
         data = json.loads(p.stdout.splitlines()[0])
