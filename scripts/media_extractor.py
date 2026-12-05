@@ -91,7 +91,8 @@ def extract_media(video_info, output_dir, num_frames=16, frame_interval=None, fo
         print(f"[MediaExtractor] Downloading media from {stream_url[:120]} ...")
         if os.path.exists(raw_video_path):
             os.remove(raw_video_path)
-        cmd = ["yt-dlp"] + extra_args + [
+        from probe_stream import ytdlp_cmd
+        cmd = ytdlp_cmd() + extra_args + [
             "-f", "bv*[height<=720]+ba/b[height<=720]/bv*+ba/b",
             "--merge-output-format", "mp4",
             "--ffmpeg-location", ffmpeg,

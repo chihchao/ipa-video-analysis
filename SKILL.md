@@ -17,9 +17,32 @@ description: >-
 
 以下 `<SKILL_DIR>` 代表本 Skill 資料夾（Claude Code：`~/.claude/skills/ipa-video-analysis` 或專案
 `.claude/skills/ipa-video-analysis`；Antigravity：`.agents/skills/ipa-video-analysis`）。
-`<PY>` 代表已安裝 `requirements.txt` 的 Python（例如專案的 `.venv/bin/python3`）。
+`<PY>` 代表已安裝 `requirements.txt` 的 Python（例如專案的 `.venv/bin/python3`），步驟 0 會決定它。
 
 ## 步驟
+
+### 0. 準備 Python 環境（第一次使用，或 `--check` 回報缺套件時）
+
+1. **找 `<PY>`**：使用者專案資料夾已有 `.venv/bin/python3`（Windows：`.venv\Scripts\python.exe`）就用它；
+   否則用 `python3`。先跑 `python3 --version`，需要 3.10 以上。
+2. **檢查**：`<PY> <SKILL_DIR>/scripts/pipeline.py --check`。全部 ✅（或只有 ⚠️）就跳到步驟 1。
+3. **缺套件（出現「安裝指令」❌）時，先問使用者再安裝**。告訴使用者：
+   * 要安裝 `<SKILL_DIR>/requirements.txt` 的套件（faster-whisper、yt-dlp、python-docx 等，下載約數百 MB）；
+   * 預設裝在使用者專案資料夾的 `.venv` 虛擬環境，不會動到系統 Python。
+
+   使用者同意後執行（已有 `.venv` 就略過第一行）：
+   ```bash
+   python3 -m venv .venv
+   .venv/bin/python3 -m pip install -r <SKILL_DIR>/requirements.txt
+   ```
+   之後 `<PY>` 就是 `.venv/bin/python3`，重跑 `--check` 確認。
+   **不要**用 `sudo`、`--break-system-packages` 或裝進系統 Python；使用者不同意就停在這裡，把安裝指令給他。
+4. **腳本無法代裝、要請使用者自己處理的**：
+   * 沒有 Python 或版本低於 3.10：請使用者從 python.org 安裝，或 macOS 用 `brew install python@3.12`。
+   * macOS 人臉偵測 ⚠️（沒有 `swift`）：請使用者執行 `xcode-select --install`（會跳出安裝視窗）；
+     不處理也能跑，臉部相關變項會改為待人工判定。
+5. **Whisper 模型 ⚠️（尚未下載）**：不需處理，但要先告訴使用者第一次轉錄會自動下載模型
+   （small 約 480 MB），需要網路、會多花幾分鐘。
 
 ### 1. 環境與編碼表檢查（每次新環境或新編碼表都先跑）
 
@@ -99,7 +122,8 @@ V07 會擋下任何不在編碼表裡的值，其餘只能抓內部矛盾。
 
 | 狀況 | 處理 |
 | :--- | :--- |
-| `--check` 有 ❌ | 依訊息安裝套件或修正編碼表路徑，再跑一次 |
+| `--check` 有 ❌ | 缺套件：依步驟 0 徵得同意後安裝；編碼表路徑錯誤：修正路徑。再跑一次 |
+| `Error: 缺少套件` | 用了沒裝套件的 Python：改用 `.venv/bin/python3`，或依步驟 0 安裝 |
 | 下載失敗／只有音訊 | 網址可能需登入或已下架；回報使用者該支影片，批次會繼續其他影片 |
 | `review.py apply` 結束碼 1 | 依錯誤訊息修正對應項目的 `decision`，重跑 apply |
 | V07 FAIL | 有人手動改了不合法的值；依訊息改回允許值或 `待人工判定` |

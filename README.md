@@ -86,12 +86,14 @@ cd ipa-video-analysis
 python3 -m venv .venv
 source .venv/bin/activate
 
-# 安裝相依套件
+# 安裝相依套件（含 yt-dlp，不需另外用 brew 安裝）
 pip install -r requirements.txt
-
-# 安裝系統工具 (確保已安裝 yt-dlp)
-brew install yt-dlp  # macOS
 ```
+
+* 未啟動虛擬環境也能執行：直接用 `.venv/bin/python3 scripts/pipeline.py ...`，yt-dlp 會從同一個環境找到。
+* 第一次轉錄會自動下載 Whisper 模型（`small` 約 480 MB），需要網路。
+* macOS 的人臉偵測需要 Xcode Command Line Tools（`xcode-select --install`）。
+* 作為 Agent Skill 使用時，Agent 執行 `--check` 發現缺套件，會**先徵求你的同意**，再把套件裝進專案的 `.venv`。
 
 ### 2. 檢查環境與編碼表
 
@@ -99,7 +101,8 @@ brew install yt-dlp  # macOS
 python scripts/pipeline.py --check --schema "templates/schema_framework1.md"
 ```
 
-有 ❌ 項目時依提示修正後再執行；⚠️ 為可繼續的警告。
+有 ❌ 項目時依提示修正後再執行（缺套件時會列出一行完整的安裝指令）；⚠️ 為可繼續的警告。
+跳過 `--check` 直接執行時，若缺套件會立即停止並顯示安裝指令。
 
 ### 3. 單一影片分析與編碼
 
@@ -157,7 +160,7 @@ python scripts/evaluate.py compare --system output/IPA_Batch_Summary.csv --gold 
 
 | 參數 | 說明 |
 | :--- | :--- |
-| `--check` | 只檢查環境與編碼表（套件、yt-dlp、FFmpeg、人臉偵測器、編碼表變項） |
+| `--check` | 只檢查環境與編碼表（套件、yt-dlp、FFmpeg、人臉偵測器、Whisper 模型是否已下載、編碼表變項） |
 | `--resume` | 批次時略過已有 `<ID>_coded.json` 的影片，中斷後可接續 |
 | `--force` | 忽略快取，重新下載、抽影格與轉錄 |
 | `--whisper-model` | 語音模型，預設 `small`，可改 `medium`／`large-v3` |
@@ -277,7 +280,7 @@ python -m unittest discover -s tests   # 離線執行，不下載影片、不載
 
 ### 環境需求
 * 人臉偵測：macOS 使用 Apple Vision（需 Xcode Command Line Tools 的 `swift`）；其他系統可 `pip install opencv-python` 作為備援。
-* 需安裝 `yt-dlp`；簡轉臺灣正體使用 OpenCC（已列入 `requirements.txt`）。
+* `yt-dlp` 與簡轉臺灣正體的 OpenCC 都已列入 `requirements.txt`。
 
 ### 對話觸發語句範例：
 * 「請分析這支 YouTube 影片的教學代理人特徵：`https://www.youtube.com/watch?v=...`」

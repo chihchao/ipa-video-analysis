@@ -195,7 +195,15 @@ def main():
 
     if args.check:
         from preflight import run_checks, print_checks
-        sys.exit(0 if print_checks(run_checks(args.schema, args.aliases)) else 1)
+        sys.exit(0 if print_checks(run_checks(args.schema, args.aliases, args.whisper_model)) else 1)
+
+    from preflight import missing_modules, install_command
+    missing = missing_modules()
+    if missing:
+        print("Error: 缺少套件：" + "、".join(missing))
+        print("請先安裝（或執行 --check 查看完整檢查）：")
+        print("  " + install_command())
+        sys.exit(1)
 
     try:
         schema = load_schema(args.schema, load_aliases(args.aliases))
